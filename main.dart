@@ -1,124 +1,325 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-void main() => runApp(const TruckRouteApp());
+import 'package:flutter/material.dart';
+
+void main() {
+  runApp(const TruckRouteApp());
+}
 
 class TruckRouteApp extends StatelessWidget {
   const TruckRouteApp({super.key});
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false,
-    title: 'TruckRoute UAE',
-    theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-    home: const MapHomePage(),
-  );
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TruckRoute UAE',
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF101827),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.orange,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: const HomeScreen(),
+    );
+  }
 }
 
-class MapHomePage extends StatefulWidget {
-  const MapHomePage({super.key});
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
   @override
-  State<MapHomePage> createState() => _MapHomePageState();
+  State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _MapHomePageState extends State<MapHomePage> {
-  final mapController = MapController();
-  String vehicle = 'Car';
-  bool speedAlerts = true, voiceNavigation = true, locating = false;
-  LatLng current = const LatLng(25.2048, 55.2708);
-  LatLng? destination;
-  String status = 'Map centered on Dubai. Tap GPS to find your location.';
-  final vehicles = const ['Car','SUV / 4x4','Pickup','Light truck','Heavy truck',
-    '10/12-wheel truck','Trailer','Heavy bus','School bus','Passenger coach'];
+class _HomeScreenState extends State<HomeScreen> {
+  final fromController = TextEditingController();
+  final toController = TextEditingController();
+  final sharedController = TextEditingController();
 
-  Future<void> locateMe() async {
-    setState(() { locating = true; status = 'Finding your location…'; });
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw Exception('Please turn on Location/GPS in phone settings.');
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        throw Exception('Location permission was not granted.');
-      }
-      final p = await Geolocator.getCurrentPosition();
-      current = LatLng(p.latitude, p.longitude);
-      mapController.move(current, 14);
-      setState(() => status = 'Your current GPS location is shown.');
-    } catch (e) {
-      setState(() => status = e.toString().replaceFirst('Exception: ', ''));
-    } finally { setState(() => locating = false); }
-  }
+  String vehicle = 'Heavy Truck';
+  String speed = '80 km/h';
+  int page = 0;
 
-  Future<void> openRoute() async {
-    if (destination == null) {
-      setState(() => status = 'Tap the map to choose a destination first.');
-      return;
-    }
-    final uri = Uri.parse('https://www.google.com/maps/dir/?api=1'
-      '&origin=${current.latitude},${current.longitude}'
-      '&destination=${destination!.latitude},${destination!.longitude}'
-      '&travelmode=driving');
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      setState(() => status = 'Could not open Google Maps.');
-    }
-  }
+  final vehicles = [
+    {'name': 'Car', 'icon': Icons.directions_car},
+    {'name': 'Bus', 'icon': Icons.directions_bus},
+    {'name': 'Heavy Truck', 'icon': Icons.local_shipping},
+  ];
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('TruckRoute UAE'),
-      backgroundColor: Colors.teal, foregroundColor: Colors.white,
-      actions: [IconButton(onPressed: locating ? null : locateMe,
-        icon: const Icon(Icons.my_location))]),
-    body: Column(children: [
-      Padding(padding: const EdgeInsets.all(10), child: DropdownButtonFormField<String>(
-        value: vehicle, isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Vehicle type',
-          border: OutlineInputBorder()),
-        items: vehicles.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
-        onChanged: (v) => setState(() => vehicle = v ?? 'Car'))),
-      Expanded(child: FlutterMap(mapController: mapController,
-        options: MapOptions(initialCenter: current, initialZoom: 7.5,
-          onTap: (tap, point) => setState(() {
-            destination = point;
-            status = 'Destination selected. Verify road restrictions before travel.';
-          })),
+  void dispose() {
+    fromController.dispose();
+    toController.dispose();
+    sharedController.dispose();
+    super.dispose();
+  }
+
+  Widget vehicleCard(String name, IconData icon) {
+    final selected = vehicle == name;
+
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => vehicle = name),
+        child: Container(
+          margin: const EdgeInsets.all(5),
+          padding: const EdgeInsets.symmetric(vertical: 15),
+          decoration: BoxDecoration(
+            color: selected
+                ? Colors.orange.withOpacity(0.18)
+                : const Color(0xFF202D40),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? Colors.orange : Colors.white12,
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, size: 32,
+                  color: selected ? Colors.orange : Colors.white70),
+              const SizedBox(height: 8),
+              Text(name,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget sectionTitle(String title, IconData icon) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 20, bottom: 12),
+      child: Row(
         children: [
-          TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-            userAgentPackageName: 'com.example.truckroute_uae'),
-          MarkerLayer(markers: [
-            Marker(point: current, width: 40, height: 40,
-              child: const Icon(Icons.my_location, color: Colors.blue, size: 32)),
-            if (destination != null) Marker(point: destination!, width: 44, height: 44,
-              child: const Icon(Icons.location_pin, color: Colors.red, size: 42)),
-          ]),
-          RichAttributionWidget(attributions: [
-            TextSourceAttribution('© OpenStreetMap contributors')]),
-        ])),
-      Container(width: double.infinity, padding: const EdgeInsets.all(12),
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(status, style: const TextStyle(fontSize: 12)),
-          SwitchListTile(dense: true, contentPadding: EdgeInsets.zero,
-            title: const Text('Speed-limit alerts (not connected yet)'),
-            value: speedAlerts, onChanged: (v) => setState(() => speedAlerts = v)),
-          SwitchListTile(dense: true, contentPadding: EdgeInsets.zero,
-            title: const Text('Voice navigation (not connected yet)'),
-            value: voiceNavigation, onChanged: (v) => setState(() => voiceNavigation = v)),
-          FilledButton.icon(onPressed: openRoute, icon: const Icon(Icons.directions),
-            label: const Text('Open route in Google Maps')),
-          const Text('Prototype: map, GPS position and destination pin are included. '
-            'Google Maps opens a standard car route, not a verified truck/bus-legal route. '
-            'Official UAE restrictions, vehicle limits, speed alerts, live traffic and '
-            'voice guidance are not connected yet. Verify road signs and rules.',
-            style: TextStyle(fontSize: 11, color: Colors.black54)),
-        ])),
-    ]),
-  );
+          Icon(icon, color: Colors.orange),
+          const SizedBox(width: 9),
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 17, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  Widget locationField(
+      TextEditingController controller, String hint, IconData icon) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: controller,
+        decoration: InputDecoration(
+          prefixIcon: Icon(icon, color: Colors.orange),
+          hintText: hint,
+          filled: true,
+          fillColor: const Color(0xFF202D40),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(13),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget homePage() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 12),
+          const Text('TRUCKROUTE UAE',
+              style: TextStyle(
+                  fontSize: 25,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.orange)),
+          const SizedBox(height: 5),
+          const Text('Smart Navigation for Every Vehicle',
+              style: TextStyle(color: Colors.white60)),
+          sectionTitle('Select Your Vehicle', Icons.directions),
+          Row(
+            children: vehicles.map((v) => vehicleCard(
+              v['name'] as String,
+              v['icon'] as IconData,
+            )).toList(),
+          ),
+          sectionTitle('Plan Your Journey', Icons.map),
+          locationField(fromController, 'Starting Location',
+              Icons.my_location),
+          locationField(toController, 'Destination',
+              Icons.location_on),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.orange,
+                foregroundColor: Colors.black,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(13)),
+              ),
+              onPressed: () {
+                if (fromController.text.trim().isEmpty ||
+                    toController.text.trim().isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('Enter starting point and destination')),
+                  );
+                  return;
+                }
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Route planner interface ready. Live routing is not connected yet.',
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.route),
+              label: const Text('PLAN MY ROUTE',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ),
+          sectionTitle('Vehicle Speed Limit', Icons.speed),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 15),
+            decoration: BoxDecoration(
+              color: const Color(0xFF202D40),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: DropdownButton<String>(
+              value: speed,
+              isExpanded: true,
+              underline: const SizedBox(),
+              items: ['40 km/h', '60 km/h', '80 km/h',
+                '100 km/h', '120 km/h', '140 km/h']
+                  .map((s) => DropdownMenuItem(
+                    value: s, child: Text(s)))
+                  .toList(),
+              onChanged: (v) => setState(() => speed = v!),
+            ),
+          ),
+          sectionTitle('UAE Road Restrictions', Icons.warning_amber),
+          featureTile(Icons.block, 'Truck Restricted Roads',
+              'Check vehicle access restrictions'),
+          featureTile(Icons.signpost, 'Road & Bridge Limits',
+              'Check height and weight limits'),
+          featureTile(Icons.access_time, 'Restricted Timings',
+              'Check time-based road restrictions'),
+          sectionTitle('Shared Location', Icons.share_location),
+          locationField(sharedController, 'Paste shared location or link',
+              Icons.link),
+          OutlinedButton.icon(
+            onPressed: () {
+              if (sharedController.text.trim().isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Paste a location first')),
+                );
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text(
+                    'Location received. Map connection is not active yet.')),
+                );
+              }
+            },
+            icon: const Icon(Icons.location_searching),
+            label: const Text('OPEN SHARED LOCATION'),
+          ),
+          const SizedBox(height: 25),
+          const Center(
+            child: Text('Made to make UAE roads safer',
+                style: TextStyle(color: Colors.white38)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget featureTile(IconData icon, String title, String subtitle) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFF202D40),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: ListTile(
+        leading: Icon(icon, color: Colors.orange, size: 28),
+        title: Text(title, style: const TextStyle(
+            fontWeight: FontWeight.bold)),
+        subtitle: Text(subtitle,
+            style: const TextStyle(color: Colors.white54)),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+    );
+  }
+
+  Widget otherPage(String title, IconData icon, String description) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(25),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: Colors.orange, size: 65),
+            const SizedBox(height: 18),
+            Text(title, style: const TextStyle(
+                fontSize: 23, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Text(description,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white60)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      homePage(),
+      otherPage('Navigation', Icons.navigation,
+          'Route navigation and live maps will be connected next.'),
+      otherPage('Restrictions', Icons.warning,
+          'UAE road restriction information will be connected next.'),
+      otherPage('Settings', Icons.settings,
+          'Vehicle preferences and app settings.'),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF101827),
+        title: const Text('TruckRoute UAE',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        actions: const [
+          Padding(
+            padding: EdgeInsets.only(right: 15),
+            child: Icon(Icons.local_shipping, color: Colors.orange),
+          ),
+        ],
+      ),
+      body: pages[page],
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF202D40),
+        indicatorColor: Colors.orange.withOpacity(0.2),
+        selectedIndex: page,
+        onDestinationSelected: (i) => setState(() => page = i),
+        destinations: const [
+          NavigationDestination(
+              icon: Icon(Icons.home), label: 'Home'),
+          NavigationDestination(
+              icon: Icon(Icons.navigation), label: 'Navigate'),
+          NavigationDestination(
+              icon: Icon(Icons.warning_amber), label: 'Road Rules'),
+          NavigationDestination(
+              icon: Icon(Icons.settings), label: 'Settings'),
+        ],
+      ),
+    );
+  }
 }
