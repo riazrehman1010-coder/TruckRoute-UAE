@@ -1,19 +1,19 @@
 name: truckroute_uae
-description: TruckRoute UAE mobile app starter.
+description: TruckRoute UAE V2 prototype
 publish_to: 'none'
-version: 1.0.0+1
-
+version: 2.0.0+2
 environment:
   sdk: '>=3.3.0 <4.0.0'
-
 dependencies:
   flutter:
     sdk: flutter
-
+  flutter_map: ^8.2.1
+  latlong2: ^0.9.1
+  geolocator: ^14.0.2
+  url_launcher: ^6.3.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
-
 flutter:
   uses-material-design: true
