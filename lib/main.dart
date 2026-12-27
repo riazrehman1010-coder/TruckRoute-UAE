@@ -1,5 +1,10 @@
+ 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 
 void main() => runApp(const TruckRouteApp());
 
@@ -15,34 +20,183 @@ class TruckRouteApp extends StatelessWidget {
         colorSchemeSeed: Colors.teal,
         useMaterial3: true,
       ),
-      home: const HomePage(),
+      home: const MapHomePage(),
     );
   }
 }
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+class MapHomePage extends StatefulWidget {
+  const MapHomePage({super.key});
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  State<MapHomePage> createState() => _MapHomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  String vehicle = 'Car';
-  final from = TextEditingController();
-  final to = TextEditingController();
-  final weight = TextEditingController();
-  final height = TextEditingController();
+class _MapHomePageState extends State<MapHomePage> {
+  final MapController _mapController = MapController();
+  final TextEditingController _fromController = TextEditingController();
+  final TextEditingController _toController = TextEditingController();
+  final TextEditingController _weightController = TextEditingController();
+  final TextEditingController _heightController = TextEditingController();
 
-  bool speedAlerts = true;
-  bool voiceNavigation = true;
+  String _vehicle = 'Car';
+  bool _speedAlerts = true;
+  bool _voiceNavigation = true;
+  static const LatLng _uaeCenter = LatLng(25.2048, 55.2708);
+  LatLng? _start;
+  LatLng? _destination;
+  bool _selectStartOnMap = false;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _fromController.dispose();
+    _toController.dispose();
+    _weightController.dispose();
+    _heightController.dispose();
+    super.dispose();
+  }
+
+  void _message(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() => _busy = true);
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        _message('Please turn on Location/GPS on your phone.');
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _message('Location permission was not granted. Allow it in App settings.');
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      final point = LatLng(position.latitude, position.longitude);
+      setState(() {
+        _start = point;
+        _fromController.text = _coordinateText(point);
+      });
+      _mapController.move(point, 14);
+    } catch (e) {
+      _message('Could not get GPS location: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _coordinateText(LatLng point) =>
+      '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}';
+
+  Future<void> _searchPlace(String query, bool isStart) async {
+    if (query.trim().isEmpty) {
+      _message('Please enter a place name or coordinates.');
+      return;
+    }
+
+    // Coordinates can be entered directly as "latitude, longitude".
+    final parts = query.split(',');
+    if (parts.length == 2) {
+      final lat = double.tryParse(parts[0].trim());
+      final lon = double.tryParse(parts[1].trim());
+      if (lat != null && lon != null && lat >= -90 && lat <= 90 &&
+          lon >= -180 && lon <= 180) {
+        _setPoint(LatLng(lat, lon), isStart);
+        return;
+      }
+    }
+
+    setState(() => _busy = true);
+    try {
+      final uri = Uri.https(
+        'nominatim.openstreetmap.org',
+        '/search',
+        {
+          'q': query,
+          'format': 'jsonv2',
+          'limit': '1',
+          'countrycodes': 'ae',
+        },
+      );
+      final response = await http.get(
+        uri,
+        headers: const {'User-Agent': 'TruckRouteUAE/2.1'},
+      );
+      if (response.statusCode != 200) {
+        _message('Place search is temporarily unavailable. Try coordinates.');
+        return;
+      }
+
+      final results = jsonDecode(response.body) as List<dynamic>;
+      if (results.isEmpty) {
+        _message('Place not found in the UAE. Try another spelling or coordinates.');
+        return;
+      }
+
+      final result = results.first as Map<String, dynamic>;
+      final lat = double.parse(result['lat'].toString());
+      final lon = double.parse(result['lon'].toString());
+      _setPoint(LatLng(lat, lon), isStart);
+    } catch (e) {
+      _message('Search failed. Check internet and try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _setPoint(LatLng point, bool isStart) {
+    setState(() {
+      if (isStart) {
+        _start = point;
+        _fromController.text = _coordinateText(point);
+      } else {
+        _destination = point;
+        _toController.text = _coordinateText(point);
+      }
+    });
+    _mapController.move(point, 13);
+  }
+
+  void _onMapTap(TapPosition tapPosition, LatLng point) {
+    _setPoint(point, _selectStartOnMap);
+    _message(_selectStartOnMap
+        ? 'Starting location selected on map.'
+        : 'Destination selected on map.');
+  }
 
   @override
   Widget build(BuildContext context) {
-    final vehicles = [
-      'Car', 'SUV / 4x4', 'Pickup', 'Light truck',
-      'Heavy truck', '10/12-wheel truck', 'Trailer',
-      'Heavy bus', 'School bus', 'Passenger coach'
+    final markers = <Marker>[
+      if (_start != null)
+        Marker(
+          point: _start!,
+          width: 48,
+          height: 48,
+          child: const Icon(Icons.trip_origin, color: Colors.green, size: 38),
+        ),
+      if (_destination != null)
+        Marker(
+          point: _destination!,
+          width: 48,
+          height: 48,
+          child: const Icon(Icons.location_pin, color: Colors.red, size: 44),
+        ),
     ];
 
     return Scaffold(
@@ -51,96 +205,155 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: Colors.teal,
         foregroundColor: Colors.white,
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: Column(
         children: [
-          const Text(
-            'Vehicle-specific journey planner',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
+          Expanded(
+            flex: 5,
+            child: FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: _uaeCenter,
+                initialZoom: 7.5,
+                onTap: _onMapTap,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.truckroute.uae',
+                ),
+                MarkerLayer(markers: markers),
+                const RichAttributionWidget(
+                  attributions: [
+                    TextSourceAttribution('漏 OpenStreetMap contributors'),
+                  ],
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            value: vehicle,
-            decoration: const InputDecoration(
-              labelText: 'Vehicle type',
-              border: OutlineInputBorder(),
-            ),
-            items: vehicles.map((v) =>
-              DropdownMenuItem(value: v, child: Text(v))
-            ).toList(),
-            onChanged: (v) =>
-              setState(() => vehicle = v ?? 'Car'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: weight,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Vehicle weight (tonnes)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: height,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Vehicle height (metres)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: from,
-            decoration: const InputDecoration(
-              labelText: 'Starting location',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: to,
-            decoration: const InputDecoration(
-              labelText: 'Destination',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('Speed-limit alerts'),
-            value: speedAlerts,
-            onChanged: (v) =>
-              setState(() => speedAlerts = v),
-          ),
-          SwitchListTile(
-            title: const Text('Voice navigation'),
-            value: voiceNavigation,
-            onChanged: (v) =>
-              setState(() => voiceNavigation = v),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              showDialog(
-                context: context,
-                builder: (_) => AlertDialog(
-                  title: const Text('Route check'),
-                  content: const Text(
-                    'Official UAE road restrictions and '
-                    'vehicle-legal routing are not connected yet.'
+          Expanded(
+            flex: 5,
+            child: ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                const Text(
+                  'Choose your journey locations',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: _vehicle,
+                  decoration: const InputDecoration(
+                    labelText: 'Vehicle type',
+                    border: OutlineInputBorder(),
                   ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('OK'),
+                  items: const [
+                    'Car', 'SUV / 4x4', 'Pickup', 'Light truck',
+                    'Heavy truck', '10/12-wheel truck', 'Trailer',
+                    'Heavy bus', 'School bus', 'Passenger coach',
+                  ].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+                  onChanged: (v) => setState(() => _vehicle = v ?? 'Car'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _weightController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Vehicle weight (tonnes)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _heightController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Vehicle height (metres)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _fromController,
+                  decoration: InputDecoration(
+                    labelText: 'Starting location (UAE place or coordinates)',
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.trip_origin, color: Colors.green),
+                    suffixIcon: IconButton(
+                      tooltip: 'Search starting location',
+                      icon: const Icon(Icons.search),
+                      onPressed: _busy
+                          ? null
+                          : () => _searchPlace(_fromController.text, true),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _toController,
+                  decoration: InputDecoration(
+                    labelText: 'Destination (UAE place or coordinates)',
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.location_pin, color: Colors.red),
+                    suffixIcon: IconButton(
+                      tooltip: 'Search destination',
+                      icon: const Icon(Icons.search),
+                      onPressed: _busy
+                          ? null
+                          : () => _searchPlace(_toController.text, false),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _useCurrentLocation,
+                      icon: const Icon(Icons.my_location),
+                      label: const Text('Use my GPS'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        setState(() => _selectStartOnMap = true);
+                        _message('Tap the map to choose the starting point.');
+                      },
+                      icon: const Icon(Icons.trip_origin, color: Colors.green),
+                      label: const Text('Pick start on map'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        setState(() => _selectStartOnMap = false);
+                        _message('Tap the map to choose the destination.');
+                      },
+                      icon: const Icon(Icons.location_pin, color: Colors.red),
+                      label: const Text('Pick destination'),
                     ),
                   ],
                 ),
-              );
-            },
-            icon: const Icon(Icons.route),
-            label: const Text('Check vehicle route'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Speed-limit alerts'),
+                  value: _speedAlerts,
+                  onChanged: (v) => setState(() => _speedAlerts = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Voice navigation'),
+                  value: _voiceNavigation,
+                  onChanged: (v) => setState(() => _voiceNavigation = v),
+                ),
+                if (_busy) const LinearProgressIndicator(),
+                const SizedBox(height: 8),
+                const Text(
+                  'Map and location selection are enabled. Legal truck routing, '
+                  'official UAE road restrictions, live traffic and turn-by-turn '
+                  'navigation are not connected yet. Do not use this prototype '
+                  'to decide whether a restricted road is safe or legal.',
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ],
+            ),
           ),
         ],
       ),
