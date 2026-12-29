@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   runApp(const TruckRouteApp());
@@ -207,13 +208,15 @@ class _NavigationScreenState extends State<NavigationScreen>
         {
           'q': '$query, UAE',
           'format': 'jsonv2',
-          'limit': '6',
+          'limit': '8',
+          'countrycodes': 'ae',
+          'addressdetails': '1',
         },
       );
 
       final response = await http.get(
         uri,
-        headers: {'User-Agent': 'TruckRouteUAE/1.0'},
+        headers: {'User-Agent': 'TruckRouteUAE/3.1', 'Accept-Language': 'en'},
       );
 
       if (response.statusCode == 200) {
@@ -241,6 +244,20 @@ class _NavigationScreenState extends State<NavigationScreen>
 
     if (mounted) {
       setState(() => searching = false);
+    }
+  }
+
+
+  Future<void> shareCurrentLocation() async {
+    final message = 'My current location: https://www.google.com/maps/search/?api=1&query=${currentLocation.latitude},${currentLocation.longitude}';
+    final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        setState(() => status = 'Could not open WhatsApp');
+      }
+    } catch (_) {
+      if (mounted) setState(() => status = 'WhatsApp is not available');
     }
   }
 
@@ -434,6 +451,9 @@ class _NavigationScreenState extends State<NavigationScreen>
                 urlTemplate:
                     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
+                maxNativeZoom: 19,
+                keepBuffer: 5,
+                panBuffer: 2,
               ),
 
               if (routePoints.isNotEmpty)
@@ -538,6 +558,11 @@ class _NavigationScreenState extends State<NavigationScreen>
                               },
                               icon: const Icon(Icons.settings),
                             ),
+                            IconButton(
+                              tooltip: 'Share location on WhatsApp',
+                              onPressed: shareCurrentLocation,
+                              icon: const Icon(Icons.share, color: Colors.lightGreenAccent),
+                            ),
                           ],
                         ),
 
@@ -626,8 +651,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                                   },
                                 ),
                                 const Text(
-                                  'Truck restrictions are not yet '
-                                  'enforced by routing.',
+                                  'WARNING: This route does not check UAE truck/bus height, weight or road restrictions. Verify restrictions separately before driving.',
                                   style: TextStyle(
                                     color: Colors.orangeAccent,
                                     fontSize: 12,
