@@ -224,7 +224,7 @@ class _MapHomePageState extends State<MapHomePage> {
                 MarkerLayer(markers: markers),
                 const RichAttributionWidget(
                   attributions: [
-                    TextSourceAttribution('漏 OpenStreetMap contributors'),
+                    TextSourceAttribution('© OpenStreetMap contributors'),
                   ],
                 ),
               ],
