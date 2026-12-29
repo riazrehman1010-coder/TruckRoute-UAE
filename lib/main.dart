@@ -449,7 +449,7 @@ class _NavigationScreenState extends State<NavigationScreen>
             children: [
               TileLayer(
                 urlTemplate:
-                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
                 maxNativeZoom: 19,
                 keepBuffer: 5,
@@ -693,7 +693,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: const BoxDecoration(
-                    color: Color(0xFF17232D),
+                    color: Colors.white,
                     borderRadius: BorderRadius.vertical(
                       top: Radius.circular(22),
                     ),
@@ -711,7 +711,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                           Expanded(
                             child: Text(
                               status,
-                              style: const TextStyle(fontSize: 13, color: Colors.white),
+                              style: const TextStyle(fontSize: 13, color: Color(0xFF5F6368)),
                             ),
                           ),
                         ],
@@ -734,7 +734,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                           child: Text(
                             'Distance: $distanceText  •  ETA: $durationText',
                             style: const TextStyle(
-                              color: Colors.lightBlueAccent,
+                              color: Color(0xFF1A73E8),
                             ),
                           ),
                         ),
