@@ -449,7 +449,7 @@ class _NavigationScreenState extends State<NavigationScreen>
             children: [
               TileLayer(
                 urlTemplate:
-                    'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
                 maxNativeZoom: 19,
                 keepBuffer: 5,
