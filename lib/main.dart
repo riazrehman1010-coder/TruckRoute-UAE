@@ -24,11 +24,11 @@ class TruckRouteApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'TruckRoute UAE',
       theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF101820),
+        brightness: Brightness.light,
+        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.green,
-          brightness: Brightness.dark,
+          seedColor: const Color(0xFF1A73E8),
+          brightness: Brightness.light,
         ),
         useMaterial3: true,
       ),
@@ -405,7 +405,7 @@ class _NavigationScreenState extends State<NavigationScreen>
       padding: const EdgeInsets.only(bottom: 9),
       child: FloatingActionButton.small(
         heroTag: null,
-        backgroundColor: const Color(0xFF17232D),
+        backgroundColor: Colors.white,
         onPressed: action,
         child: Icon(icon, color: Colors.white),
       ),
@@ -449,9 +449,10 @@ class _NavigationScreenState extends State<NavigationScreen>
             children: [
               TileLayer(
                 urlTemplate:
-                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
                 userAgentPackageName: 'com.truckroute.uae',
                 maxNativeZoom: 19,
+                subdomains: const ['a', 'b', 'c', 'd'],
                 keepBuffer: 5,
                 panBuffer: 2,
               ),
@@ -467,7 +468,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                     Polyline(
                       points: routePoints,
                       strokeWidth: 6,
-                      color: Colors.blueAccent,
+                      color: const Color(0xFF1A73E8),
                     ),
                   ],
                 ),
@@ -513,7 +514,7 @@ class _NavigationScreenState extends State<NavigationScreen>
               RichAttributionWidget(
                 attributions: [
                   TextSourceAttribution(
-                    'OpenStreetMap contributors',
+                    '© OpenStreetMap contributors  © CARTO',
                   ),
                 ],
               ),
@@ -526,8 +527,8 @@ class _NavigationScreenState extends State<NavigationScreen>
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Material(
-                    color: const Color(0xFF17232D),
-                    borderRadius: BorderRadius.circular(18),
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(22),
                     elevation: 8,
                     child: Column(
                       children: [
@@ -537,7 +538,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                               padding: EdgeInsets.all(12),
                               child: Icon(
                                 Icons.local_shipping,
-                                color: Colors.greenAccent,
+                                color: const Color(0xFF1A73E8),
                                 size: 30,
                               ),
                             ),
@@ -561,7 +562,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                             IconButton(
                               tooltip: 'Share location on WhatsApp',
                               onPressed: shareCurrentLocation,
-                              icon: const Icon(Icons.share, color: Colors.lightGreenAccent),
+                              icon: const Icon(Icons.share, color: const Color(0xFF1A73E8)),
                             ),
                           ],
                         ),
@@ -703,7 +704,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                         children: [
                           const Icon(
                             Icons.gps_fixed,
-                            color: Colors.greenAccent,
+                            color: const Color(0xFF1A73E8),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -776,7 +777,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                                 icon: const Icon(Icons.navigation),
                                 label: const Text('Navigate'),
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: Colors.green,
+                                  backgroundColor: const Color(0xFF1A73E8),
                                 ),
                               ),
                             ),
