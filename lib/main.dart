@@ -1,6 +1,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -21,12 +22,14 @@ class TruckRouteApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'TruckRoute UAE',
-      theme: ThemeData.dark().copyWith(
+      theme: ThemeData(
+        brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF101820),
         colorScheme: ColorScheme.fromSeed(
           seedColor: Colors.green,
           brightness: Brightness.dark,
         ),
+        useMaterial3: true,
       ),
       home: const NavigationScreen(),
     );
@@ -37,36 +40,44 @@ class NavigationScreen extends StatefulWidget {
   const NavigationScreen({super.key});
 
   @override
-  State<NavigationScreen> createState() => _NavigationScreenState();
+  State<NavigationScreen> createState() =>
+      _NavigationScreenState();
 }
 
-class _NavigationScreenState extends State<NavigationScreen> {
+class _NavigationScreenState extends State<NavigationScreen>
+    with SingleTickerProviderStateMixin {
   final MapController mapController = MapController();
-  final TextEditingController searchController = TextEditingController();
+  final TextEditingController searchController =
+      TextEditingController();
   final FlutterTts tts = FlutterTts();
 
   LatLng currentLocation = const LatLng(25.2048, 55.2708);
   LatLng? destination;
 
+  LatLng? targetLocation;
+  LatLng? previousLocation;
+
   List<LatLng> routePoints = [];
   List<Map<String, dynamic>> searchResults = [];
 
-  Timer? locationTimer;
+  StreamSubscription<Position>? locationSubscription;
+  Timer? animationTimer;
 
   bool locationReady = false;
   bool searching = false;
   bool loadingRoute = false;
   bool navigating = false;
   bool showSettings = false;
+  bool followLocation = true;
 
-  double zoom = 13;
+  double zoom = 14;
   double vehicleHeight = 4;
   double vehicleWeight = 20;
 
   String status = 'Connecting GPS...';
-  String instruction = 'Select your destination';
   String distanceText = '';
   String durationText = '';
+  String instruction = 'Select your destination';
 
   @override
   void initState() {
@@ -77,7 +88,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
   Future<void> setupVoice() async {
     await tts.setLanguage('en-US');
-    await tts.setSpeechRate(0.48);
+    await tts.setSpeechRate(0.45);
   }
 
   Future<void> getCurrentLocation() async {
@@ -100,20 +111,22 @@ class _NavigationScreenState extends State<NavigationScreen> {
         return;
       }
 
-      Position position =
-          await Geolocator.getCurrentPosition(
+      final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.bestForNavigation,
         ),
       );
 
       if (!mounted) return;
 
+      currentLocation = LatLng(
+        position.latitude,
+        position.longitude,
+      );
+
+      targetLocation = currentLocation;
+
       setState(() {
-        currentLocation = LatLng(
-          position.latitude,
-          position.longitude,
-        );
         locationReady = true;
         status = 'GPS connected';
       });
@@ -121,33 +134,60 @@ class _NavigationScreenState extends State<NavigationScreen> {
       mapController.move(currentLocation, 16);
       startLiveLocation();
     } catch (e) {
-      if (mounted) setState(() => status = 'GPS error');
+      if (mounted) {
+        setState(() => status = 'GPS connection error');
+      }
     }
   }
 
   void startLiveLocation() {
-    locationTimer?.cancel();
+    locationSubscription?.cancel();
+    animationTimer?.cancel();
 
-    locationTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) async {
-        try {
-          final position =
-              await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-            ),
+    locationSubscription =
+        Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 1,
+      ),
+    ).listen((position) {
+      targetLocation = LatLng(
+        position.latitude,
+        position.longitude,
+      );
+
+      previousLocation ??= currentLocation;
+    });
+
+    animationTimer = Timer.periodic(
+      const Duration(milliseconds: 50),
+      (_) {
+        if (targetLocation == null || !mounted) return;
+
+        final target = targetLocation!;
+        final latDifference =
+            target.latitude - currentLocation.latitude;
+        final lonDifference =
+            target.longitude - currentLocation.longitude;
+
+        if (latDifference.abs() < 0.0000001 &&
+            lonDifference.abs() < 0.0000001) {
+          return;
+        }
+
+        setState(() {
+          currentLocation = LatLng(
+            currentLocation.latitude + latDifference * 0.22,
+            currentLocation.longitude + lonDifference * 0.22,
           );
+        });
 
-          if (!mounted) return;
-
-          setState(() {
-            currentLocation = LatLng(
-              position.latitude,
-              position.longitude,
-            );
-          });
-        } catch (_) {}
+        if (navigating && followLocation) {
+          mapController.move(
+            currentLocation,
+            mapController.camera.zoom,
+          );
+        }
       },
     );
   }
@@ -194,7 +234,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
         });
       }
     } catch (_) {
-      if (mounted) status = 'Search connection error';
+      if (mounted) {
+        setState(() => status = 'Search connection error');
+      }
     }
 
     if (mounted) {
@@ -216,13 +258,13 @@ class _NavigationScreenState extends State<NavigationScreen> {
       instruction = 'Destination selected';
     });
 
-    mapController.move(point, 14);
+    mapController.move(point, 15);
     FocusScope.of(context).unfocus();
   }
 
   Future<void> calculateRoute() async {
     if (destination == null) {
-      setState(() => status = 'Select a destination first');
+      setState(() => status = 'Select destination first');
       return;
     }
 
@@ -242,13 +284,15 @@ class _NavigationScreenState extends State<NavigationScreen> {
       final response = await http.get(uri);
 
       if (response.statusCode != 200) {
-        throw Exception('Route service unavailable');
+        throw Exception('Routing service unavailable');
       }
 
       final data = jsonDecode(response.body);
       final routes = data['routes'] as List;
 
-      if (routes.isEmpty) throw Exception('No route found');
+      if (routes.isEmpty) {
+        throw Exception('No route found');
+      }
 
       final route = routes.first;
       final coordinates =
@@ -271,9 +315,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
         distanceText =
             '${(meters / 1000).toStringAsFixed(1)} km';
         durationText = '${(seconds / 60).round()} min';
-        instruction = 'Route ready';
-        status = 'Route calculated';
         loadingRoute = false;
+        status = 'Route calculated';
+        instruction = 'Route ready';
       });
 
       fitRoute();
@@ -281,7 +325,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
       if (mounted) {
         setState(() {
           loadingRoute = false;
-          status = 'Route error: $e';
+          status = 'Route unavailable. Try again.';
         });
       }
     }
@@ -293,9 +337,11 @@ class _NavigationScreenState extends State<NavigationScreen> {
     mapController.fitCamera(
       CameraFit.bounds(
         bounds: LatLngBounds.fromPoints(routePoints),
-        padding: const EdgeInsets.all(65),
+        padding: const EdgeInsets.all(70),
       ),
     );
+
+    zoom = mapController.camera.zoom;
   }
 
   Future<void> startNavigation() async {
@@ -307,11 +353,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
     setState(() {
       navigating = true;
+      followLocation = true;
       instruction = 'Navigation started';
       status = 'Navigation active';
     });
 
-    await tts.speak('Navigation started. Follow the route.');
+    await tts.speak(
+      'Navigation started. Follow the blue route.',
+    );
   }
 
   Future<void> stopNavigation() async {
@@ -325,12 +374,12 @@ class _NavigationScreenState extends State<NavigationScreen> {
   }
 
   void zoomIn() {
-    zoom = (zoom + 1).clamp(3, 19).toDouble();
+    zoom = math.min(19, zoom + 1);
     mapController.move(mapController.camera.center, zoom);
   }
 
   void zoomOut() {
-    zoom = (zoom - 1).clamp(3, 19).toDouble();
+    zoom = math.max(3, zoom - 1);
     mapController.move(mapController.camera.center, zoom);
   }
 
@@ -339,16 +388,17 @@ class _NavigationScreenState extends State<NavigationScreen> {
       padding: const EdgeInsets.only(bottom: 9),
       child: FloatingActionButton.small(
         heroTag: null,
-        backgroundColor: const Color(0xFF18232E),
+        backgroundColor: const Color(0xFF17232D),
         onPressed: action,
-        child: Icon(icon),
+        child: Icon(icon, color: Colors.white),
       ),
     );
   }
 
   @override
   void dispose() {
-    locationTimer?.cancel();
+    locationSubscription?.cancel();
+    animationTimer?.cancel();
     searchController.dispose();
     tts.stop();
     super.dispose();
@@ -363,9 +413,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
             mapController: mapController,
             options: MapOptions(
               initialCenter: currentLocation,
-              initialZoom: 13,
+              initialZoom: 14,
               minZoom: 3,
               maxZoom: 19,
+              onPositionChanged: (camera, hasGesture) {
+                if (hasGesture && navigating) {
+                  followLocation = false;
+                }
+              },
               onTap: (tapPosition, point) {
                 setState(() {
                   destination = point;
@@ -380,31 +435,45 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
               ),
+
               if (routePoints.isNotEmpty)
                 PolylineLayer(
                   polylines: [
                     Polyline(
                       points: routePoints,
-                      strokeWidth: 8,
-                      color: Colors.blue.withOpacity(0.25),
+                      strokeWidth: 10,
+                      color: Colors.blue.withOpacity(0.20),
                     ),
                     Polyline(
                       points: routePoints,
-                      strokeWidth: 5,
+                      strokeWidth: 6,
                       color: Colors.blueAccent,
                     ),
                   ],
                 ),
+
               MarkerLayer(
                 markers: [
                   Marker(
                     point: currentLocation,
-                    width: 48,
-                    height: 48,
-                    child: const Icon(
-                      Icons.navigation,
-                      color: Colors.blue,
-                      size: 38,
+                    width: 54,
+                    height: 54,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.blue.withOpacity(0.15),
+                        border: Border.all(
+                          color: Colors.blue.withOpacity(0.35),
+                          width: 3,
+                        ),
+                      ),
+                      child: const Center(
+                        child: Icon(
+                          Icons.navigation,
+                          color: Colors.blue,
+                          size: 32,
+                        ),
+                      ),
                     ),
                   ),
                   if (destination != null)
@@ -420,6 +489,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     ),
                 ],
               ),
+
               RichAttributionWidget(
                 attributions: [
                   TextSourceAttribution(
@@ -437,7 +507,8 @@ class _NavigationScreenState extends State<NavigationScreen> {
                   padding: const EdgeInsets.all(12),
                   child: Material(
                     color: const Color(0xFF17232D),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(18),
+                    elevation: 8,
                     child: Column(
                       children: [
                         Row(
@@ -469,6 +540,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                             ),
                           ],
                         ),
+
                         Padding(
                           padding: const EdgeInsets.fromLTRB(
                               12, 0, 12, 12),
@@ -476,7 +548,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                             controller: searchController,
                             onSubmitted: searchPlaces,
                             decoration: InputDecoration(
-                              hintText: 'Search Dubai, Abu Dhabi...',
+                              hintText: 'Search UAE places...',
                               prefixIcon: const Icon(Icons.search),
                               suffixIcon: IconButton(
                                 onPressed: () => searchPlaces(
@@ -487,14 +559,17 @@ class _NavigationScreenState extends State<NavigationScreen> {
                               filled: true,
                               fillColor: const Color(0xFF263541),
                               border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius:
+                                    BorderRadius.circular(14),
                                 borderSide: BorderSide.none,
                               ),
                             ),
                           ),
                         ),
+
                         if (searching)
                           const LinearProgressIndicator(),
+
                         if (searchResults.isNotEmpty)
                           SizedBox(
                             height: 210,
@@ -518,6 +593,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                               },
                             ),
                           ),
+
                         if (showSettings)
                           Padding(
                             padding: const EdgeInsets.all(12),
@@ -551,7 +627,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                                 ),
                                 const Text(
                                   'Truck restrictions are not yet '
-                                  'enforced by this routing service.',
+                                  'enforced by routing.',
                                   style: TextStyle(
                                     color: Colors.orangeAccent,
                                     fontSize: 12,
@@ -564,7 +640,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     ),
                   ),
                 ),
+
                 const Spacer(),
+
                 Align(
                   alignment: Alignment.centerRight,
                   child: Padding(
@@ -572,11 +650,11 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     child: Column(
                       children: [
                         mapButton(Icons.my_location, () {
-                          if (locationReady) {
-                            mapController.move(currentLocation, 16);
-                          } else {
-                            getCurrentLocation();
-                          }
+                          followLocation = true;
+                          mapController.move(
+                            currentLocation,
+                            17,
+                          );
                         }),
                         mapButton(Icons.add, zoomIn),
                         mapButton(Icons.remove, zoomOut),
@@ -584,6 +662,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     ),
                   ),
                 ),
+
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
@@ -611,7 +690,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
                           ),
                         ],
                       ),
+
                       const SizedBox(height: 12),
+
                       Text(
                         instruction,
                         style: const TextStyle(
@@ -619,6 +700,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+
                       if (distanceText.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
@@ -629,7 +711,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
                             ),
                           ),
                         ),
+
                       const SizedBox(height: 14),
+
                       if (navigating)
                         SizedBox(
                           width: double.infinity,
@@ -653,7 +737,9 @@ class _NavigationScreenState extends State<NavigationScreen> {
                                     : calculateRoute,
                                 icon: const Icon(Icons.alt_route),
                                 label: Text(
-                                  loadingRoute ? 'Loading...' : 'Route',
+                                  loadingRoute
+                                      ? 'Loading...'
+                                      : 'Route',
                                 ),
                               ),
                             ),
