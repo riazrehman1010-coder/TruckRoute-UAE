@@ -510,8 +510,6 @@ class _NavigationScreenState extends State<NavigationScreen>
                 maxNativeZoom: 20,
                 keepBuffer: 8,
                 panBuffer: 2,
-                tileFadeInDuration: const Duration(milliseconds: 180),
-                tileFadeOutDuration: const Duration(milliseconds: 100),
               ),
               if (routePoints.isNotEmpty)
                 PolylineLayer(polylines: [
