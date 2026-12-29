@@ -145,52 +145,23 @@ class _NavigationScreenState extends State<NavigationScreen>
     locationSubscription?.cancel();
     animationTimer?.cancel();
 
-    locationSubscription =
-        Geolocator.getPositionStream(
+    locationSubscription = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 0,
+        distanceFilter: 3,
       ),
     ).listen((position) {
-      targetLocation = LatLng(
-        position.latitude,
-        position.longitude,
-      );
-
-      previousLocation ??= currentLocation;
+      if (!mounted) return;
+      final next = LatLng(position.latitude, position.longitude);
+      targetLocation = next;
+      setState(() {
+        previousLocation = currentLocation;
+        currentLocation = next;
+      });
+      if (navigating && followLocation) {
+        mapController.move(next, mapController.camera.zoom);
+      }
     });
-
-    animationTimer = Timer.periodic(
-      const Duration(milliseconds: 100),
-      (_) {
-        if (targetLocation == null || !mounted) return;
-
-        final target = targetLocation!;
-        final latDifference =
-            target.latitude - currentLocation.latitude;
-        final lonDifference =
-            target.longitude - currentLocation.longitude;
-
-        if (latDifference.abs() < 0.0000001 &&
-            lonDifference.abs() < 0.0000001) {
-          return;
-        }
-
-        setState(() {
-          currentLocation = LatLng(
-            currentLocation.latitude + latDifference * 0.45,
-            currentLocation.longitude + lonDifference * 0.45,
-          );
-        });
-
-        if (navigating && followLocation) {
-          mapController.move(
-            currentLocation,
-            mapController.camera.zoom,
-          );
-        }
-      },
-    );
   }
 
   Future<void> searchPlaces(String query) async {
@@ -423,376 +394,241 @@ class _NavigationScreenState extends State<NavigationScreen>
 
   @override
   Widget build(BuildContext context) {
+    const navy = Color(0xFF101C2C);
+    const blue = Color(0xFF1677F2);
+    const muted = Color(0xFF718096);
     return Scaffold(
-      body: Stack(
-        children: [
-          FlutterMap(
+      backgroundColor: const Color(0xFFEAF0F5),
+      body: Stack(children: [
+        Positioned.fill(
+          child: FlutterMap(
             mapController: mapController,
             options: MapOptions(
               initialCenter: currentLocation,
-              initialZoom: 14,
+              initialZoom: 15,
               minZoom: 3,
               maxZoom: 19,
+              interactionOptions: const InteractionOptions(flags: InteractiveFlag.all),
               onPositionChanged: (camera, hasGesture) {
-                if (hasGesture && navigating) {
-                  followLocation = false;
-                }
+                if (hasGesture && navigating) followLocation = false;
               },
               onTap: (tapPosition, point) {
                 setState(() {
                   destination = point;
                   routePoints = [];
                   instruction = 'Map destination selected';
+                  status = 'Destination pin added';
                 });
               },
             ),
             children: [
               TileLayer(
-                urlTemplate:
-                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                urlTemplate: 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
-                maxNativeZoom: 19,
-                keepBuffer: 5,
+                maxNativeZoom: 20,
+                keepBuffer: 8,
                 panBuffer: 2,
+                tileFadeInDuration: const Duration(milliseconds: 180),
+                tileFadeOutDuration: const Duration(milliseconds: 100),
               ),
-
               if (routePoints.isNotEmpty)
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: routePoints,
-                      strokeWidth: 10,
-                      color: Colors.blue.withOpacity(0.20),
-                    ),
-                    Polyline(
-                      points: routePoints,
-                      strokeWidth: 6,
-                      color: const Color(0xFF1A73E8),
-                    ),
-                  ],
-                ),
-
-              MarkerLayer(
-                markers: [
-                  Marker(
-                    point: currentLocation,
-                    width: 54,
-                    height: 54,
-                    child: Container(
+                PolylineLayer(polylines: [
+                  Polyline(points: routePoints, strokeWidth: 12, color: Colors.white),
+                  Polyline(points: routePoints, strokeWidth: 7, color: blue),
+                ]),
+              MarkerLayer(markers: [
+                Marker(
+                  point: currentLocation,
+                  width: 54,
+                  height: 54,
+                  child: Container(
+                    decoration: BoxDecoration(color: blue.withOpacity(0.16), shape: BoxShape.circle),
+                    child: Center(child: Container(
+                      width: 22,
+                      height: 22,
                       decoration: BoxDecoration(
+                        color: blue,
                         shape: BoxShape.circle,
-                        color: Colors.blue.withOpacity(0.15),
-                        border: Border.all(
-                          color: Colors.blue.withOpacity(0.35),
-                          width: 3,
-                        ),
+                        border: Border.all(color: Colors.white, width: 4),
+                        boxShadow: const [BoxShadow(color: Color(0x44334455), blurRadius: 8, spreadRadius: 2)],
                       ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.navigation,
-                          color: Colors.blue,
-                          size: 32,
-                        ),
-                      ),
-                    ),
+                    )),
                   ),
-                  if (destination != null)
-                    Marker(
-                      point: destination!,
-                      width: 50,
-                      height: 50,
-                      child: const Icon(
-                        Icons.location_on,
-                        color: Colors.red,
-                        size: 45,
-                      ),
-                    ),
-                ],
-              ),
-
+                ),
+                if (destination != null)
+                  Marker(point: destination!, width: 46, height: 54, alignment: Alignment.topCenter,
+                    child: const Icon(Icons.location_on, color: Color(0xFFE53935), size: 46)),
+              ]),
               RichAttributionWidget(
-                attributions: [
-                  TextSourceAttribution(
-                    '© OpenStreetMap contributors  © CARTO',
-                  ),
-                ],
+                alignment: AttributionAlignment.bottomLeft,
+                attributions: [TextSourceAttribution('© OpenStreetMap contributors © CARTO')],
               ),
             ],
           ),
-
-          SafeArea(
-            child: Column(
-              children: [
+        ),
+        SafeArea(child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            child: Material(
+              color: Colors.white,
+              elevation: 7,
+              shadowColor: const Color(0x220D2138),
+              borderRadius: BorderRadius.circular(22),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Material(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(22),
-                    elevation: 8,
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            const Padding(
-                              padding: EdgeInsets.all(12),
-                              child: Icon(
-                                Icons.local_shipping,
-                                color: const Color(0xFF1A73E8),
-                                size: 30,
-                              ),
-                            ),
-                            const Expanded(
-                              child: Text(
-                                'TRUCKROUTE UAE',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 18,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () {
-                                setState(() {
-                                  showSettings = !showSettings;
-                                });
-                              },
-                              icon: const Icon(Icons.settings),
-                            ),
-                            IconButton(
-                              tooltip: 'Share location on WhatsApp',
-                              onPressed: shareCurrentLocation,
-                              icon: const Icon(Icons.share, color: const Color(0xFF1A73E8)),
-                            ),
-                          ],
-                        ),
-
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                              12, 0, 12, 12),
-                          child: TextField(
-                            controller: searchController,
-                            onSubmitted: searchPlaces,
-                            decoration: InputDecoration(
-                              hintText: 'Search UAE places...',
-                              hintStyle: const TextStyle(color: Color(0xFF5F6368)),
-                              prefixIconColor: const Color(0xFF5F6368),
-                              prefixIcon: const Icon(Icons.search),
-                              suffixIcon: IconButton(
-                                onPressed: () => searchPlaces(
-                                  searchController.text,
-                                ),
-                                icon: const Icon(Icons.arrow_forward),
-                              ),
-                              filled: true,
-                              fillColor: const Color(0xFFF1F3F4),
-                              border: OutlineInputBorder(
-                                borderRadius:
-                                    BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                          ),
-                        ),
-
-                        if (searching)
-                          const LinearProgressIndicator(),
-
-                        if (searchResults.isNotEmpty)
-                          SizedBox(
-                            height: 210,
-                            child: ListView.builder(
-                              itemCount: searchResults.length,
-                              itemBuilder: (context, index) {
-                                final item = searchResults[index];
-                                return ListTile(
-                                  leading: const Icon(
-                                    Icons.location_on,
-                                    color: Colors.redAccent,
-                                  ),
-                                  title: Text(
-                                    item['name'],
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  onTap: () =>
-                                      selectDestination(item),
-                                );
-                              },
-                            ),
-                          ),
-
-                        if (showSettings)
-                          Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              children: [
-                                Text(
-                                  'Vehicle Height: ${vehicleHeight.toStringAsFixed(1)} m',
-                                ),
-                                Slider(
-                                  value: vehicleHeight,
-                                  min: 2,
-                                  max: 6,
-                                  onChanged: (value) {
-                                    setState(() {
-                                      vehicleHeight = value;
-                                    });
-                                  },
-                                ),
-                                Text(
-                                  'Vehicle Weight: ${vehicleWeight.toStringAsFixed(1)} tonnes',
-                                ),
-                                Slider(
-                                  value: vehicleWeight,
-                                  min: 1,
-                                  max: 60,
-                                  onChanged: (value) {
-                                    setState(() {
-                                      vehicleWeight = value;
-                                    });
-                                  },
-                                ),
-                                const Text(
-                                  'WARNING: This route does not check UAE truck/bus height, weight or road restrictions. Verify restrictions separately before driving.',
-                                  style: TextStyle(
-                                    color: Colors.orangeAccent,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
+                  padding: const EdgeInsets.fromLTRB(16, 13, 10, 8),
+                  child: Row(children: [
+                    Container(width: 42, height: 42,
+                      decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(13)),
+                      child: const Icon(Icons.local_shipping_rounded, color: Colors.white, size: 25)),
+                    const SizedBox(width: 11),
+                    const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('TRUCKROUTE', style: TextStyle(color: navy, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1)),
+                      Text('UNITED ARAB EMIRATES', style: TextStyle(color: muted, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                    ])),
+                    _headerAction(Icons.tune_rounded, () => setState(() => showSettings = !showSettings)),
+                    _headerAction(Icons.share_rounded, shareCurrentLocation),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
+                  child: TextField(
+                    controller: searchController,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: searchPlaces,
+                    decoration: InputDecoration(
+                      hintText: 'Where do you want to go?',
+                      hintStyle: const TextStyle(color: Color(0xFF8995A4), fontSize: 14),
+                      prefixIcon: const Icon(Icons.search_rounded, color: blue),
+                      suffixIcon: IconButton(onPressed: () => searchPlaces(searchController.text),
+                        icon: const Icon(Icons.arrow_forward_rounded, color: blue)),
+                      filled: true,
+                      fillColor: const Color(0xFFF2F5F8),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 15),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: BorderSide.none),
                     ),
                   ),
                 ),
-
-                const Spacer(),
-
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: Column(
-                      children: [
-                        mapButton(Icons.my_location, () {
-                          followLocation = true;
-                          mapController.move(
-                            currentLocation,
-                            17,
-                          );
-                        }),
-                        mapButton(Icons.add, zoomIn),
-                        mapButton(Icons.remove, zoomOut),
-                      ],
+                if (searching) const LinearProgressIndicator(minHeight: 2),
+                if (searchResults.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: searchResults.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final item = searchResults[index];
+                        return ListTile(dense: true, leading: const Icon(Icons.place_rounded, color: blue),
+                          title: Text(item['name'], maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                          onTap: () => selectDestination(item));
+                      },
                     ),
                   ),
-                ),
-
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.vertical(
-                      top: Radius.circular(22),
-                    ),
+                if (showSettings)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Divider(),
+                      const Text('VEHICLE PROFILE', style: TextStyle(color: navy, fontWeight: FontWeight.w800, letterSpacing: 0.8)),
+                      Text('Vehicle height: ' + vehicleHeight.toStringAsFixed(1) + ' m'),
+                      Slider(value: vehicleHeight, min: 2, max: 6, onChanged: (v) => setState(() => vehicleHeight = v)),
+                      Text('Vehicle weight: ' + vehicleWeight.toStringAsFixed(1) + ' tonnes'),
+                      Slider(value: vehicleWeight, min: 1, max: 60, onChanged: (v) => setState(() => vehicleWeight = v)),
+                      const Text('Profile is not yet connected to verified UAE truck restriction routing.', style: TextStyle(color: Color(0xFFB45309), fontSize: 11)),
+                    ]),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.gps_fixed,
-                            color: const Color(0xFF1A73E8),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              status,
-                              style: const TextStyle(fontSize: 13, color: Color(0xFF5F6368)),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      Text(
-                        instruction,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-
-                      if (distanceText.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Text(
-                            'Distance: $distanceText  •  ETA: $durationText',
-                            style: const TextStyle(
-                              color: Color(0xFF1A73E8),
-                            ),
-                          ),
-                        ),
-
-                      const SizedBox(height: 14),
-
-                      if (navigating)
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: stopNavigation,
-                            icon: const Icon(Icons.stop),
-                            label: const Text('STOP NAVIGATION'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: Colors.red,
-                              padding: const EdgeInsets.all(15),
-                            ),
-                          ),
-                        )
-                      else
-                        Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: loadingRoute
-                                    ? null
-                                    : calculateRoute,
-                                icon: const Icon(Icons.alt_route),
-                                label: Text(
-                                  loadingRoute
-                                      ? 'Loading...'
-                                      : 'Route',
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: loadingRoute
-                                    ? null
-                                    : startNavigation,
-                                icon: const Icon(Icons.navigation),
-                                label: const Text('Navigate'),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1A73E8),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ],
+              ]),
             ),
           ),
-        ],
-      ),
+          const Spacer(),
+          Padding(padding: const EdgeInsets.only(right: 14, bottom: 12),
+            child: Align(alignment: Alignment.centerRight, child: Column(children: [
+              _mapControl(Icons.my_location_rounded, () { followLocation = true; mapController.move(currentLocation, 17); }),
+              const SizedBox(height: 9),
+              _mapControl(Icons.add_rounded, zoomIn),
+              const SizedBox(height: 9),
+              _mapControl(Icons.remove_rounded, zoomOut),
+            ]))),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+            decoration: const BoxDecoration(color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+              boxShadow: [BoxShadow(color: Color(0x1A14283D), blurRadius: 18, offset: Offset(0, -5))]),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Center(child: Container(width: 38, height: 4,
+                decoration: BoxDecoration(color: const Color(0xFFD8E0E8), borderRadius: BorderRadius.circular(4)))),
+              const SizedBox(height: 13),
+              Row(children: [
+                Container(width: 38, height: 38,
+                  decoration: BoxDecoration(color: const Color(0xFFEAF3FF), borderRadius: BorderRadius.circular(12)),
+                  child: const Icon(Icons.gps_fixed_rounded, color: blue)),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(navigating ? 'NAVIGATION ACTIVE' : 'READY TO DRIVE',
+                    style: const TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.7)),
+                  Text(status, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 11)),
+                ])),
+                if (locationReady) const Row(children: [
+                  Icon(Icons.circle, color: Color(0xFF16A36A), size: 8), SizedBox(width: 5),
+                  Text('GPS', style: TextStyle(color: Color(0xFF16845A), fontSize: 11, fontWeight: FontWeight.w800)),
+                ]),
+              ]),
+              const SizedBox(height: 12),
+              Text(instruction, style: const TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w800)),
+              if (distanceText.isNotEmpty)
+                Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
+                  const Icon(Icons.route_rounded, size: 16, color: muted), const SizedBox(width: 5),
+                  Text(distanceText, style: const TextStyle(color: navy, fontWeight: FontWeight.w700)),
+                  const SizedBox(width: 14),
+                  const Icon(Icons.schedule_rounded, size: 16, color: muted), const SizedBox(width: 5),
+                  Text(durationText, style: const TextStyle(color: navy, fontWeight: FontWeight.w700)),
+                ])),
+              const SizedBox(height: 15),
+              if (navigating)
+                SizedBox(width: double.infinity, height: 52,
+                  child: FilledButton.icon(onPressed: stopNavigation, icon: const Icon(Icons.stop_circle_outlined),
+                    label: const Text('END NAVIGATION'),
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD92D20),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)))))
+              else
+                Row(children: [
+                  Expanded(child: SizedBox(height: 52,
+                    child: OutlinedButton.icon(
+                      onPressed: loadingRoute ? null : calculateRoute,
+                      icon: loadingRoute ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.alt_route_rounded),
+                      label: Text(loadingRoute ? 'ROUTING' : 'PREVIEW ROUTE'),
+                      style: OutlinedButton.styleFrom(foregroundColor: navy, side: const BorderSide(color: Color(0xFFD7E0E9)),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)))))),
+                  const SizedBox(width: 10),
+                  Expanded(child: SizedBox(height: 52,
+                    child: FilledButton.icon(onPressed: loadingRoute ? null : startNavigation,
+                      icon: const Icon(Icons.navigation_rounded), label: const Text('START'),
+                      style: FilledButton.styleFrom(backgroundColor: blue,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)))))),
+                ]),
+              const SizedBox(height: 8),
+              const Text('Map data © OpenStreetMap contributors · Routing is not truck-restriction aware',
+                textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF98A3AF), fontSize: 9)),
+            ]),
+          ),
+        ])),
+      ]),
     );
   }
+
+  Widget _headerAction(IconData icon, VoidCallback onTap) => IconButton(
+    onPressed: onTap,
+    visualDensity: VisualDensity.compact,
+    style: IconButton.styleFrom(backgroundColor: const Color(0xFFF1F5F9), foregroundColor: const Color(0xFF344054)),
+    icon: Icon(icon, size: 20),
+  );
+
+  Widget _mapControl(IconData icon, VoidCallback onTap) => Material(
+    color: Colors.white, elevation: 5, shadowColor: const Color(0x220D2138),
+    borderRadius: BorderRadius.circular(15),
+    child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(15),
+      child: SizedBox(width: 46, height: 46, child: Icon(icon, color: const Color(0xFF344054), size: 21))),
+  );
 }
