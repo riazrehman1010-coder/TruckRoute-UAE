@@ -4,641 +4,967 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:flutter_tts/flutter_tts.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
-import 'package:latlong2/latlong.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 
-void main() => runApp(const TruckRouteApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const TruckRouteApp());
+}
 
 class TruckRouteApp extends StatelessWidget {
   const TruckRouteApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'TruckRoute UAE',
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF087E75),
-          ),
-          useMaterial3: true,
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TruckRoute UAE',
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF008577),
         ),
-        home: const MapHomePage(),
-      );
+        scaffoldBackgroundColor: const Color(0xFFF5F7F6),
+      ),
+      home: const MapHome(),
+    );
+  }
 }
 
-class RouteStepInfo {
+class Place {
+  final String name;
   final LatLng point;
-  final String instruction;
-  final double distance;
 
-  const RouteStepInfo(this.point, this.instruction, this.distance);
+  Place(this.name, this.point);
 }
 
-class MapHomePage extends StatefulWidget {
-  const MapHomePage({super.key});
+class MapHome extends StatefulWidget {
+  const MapHome({super.key});
 
   @override
-  State<MapHomePage> createState() => _MapHomePageState();
+  State<MapHome> createState() => _MapHomeState();
 }
 
-class _MapHomePageState extends State<MapHomePage> {
-  final MapController _mapController = MapController();
-  final TextEditingController _fromController = TextEditingController();
-  final TextEditingController _toController = TextEditingController();
-  final TextEditingController _weightController = TextEditingController();
-  final TextEditingController _heightController = TextEditingController();
-  final FlutterTts _tts = FlutterTts();
+class _MapHomeState extends State<MapHome> {
+  final MapController mapController = MapController();
+  final TextEditingController searchController = TextEditingController();
+  final TextEditingController heightController =
+      TextEditingController(text: '4.0');
+  final TextEditingController weightController =
+      TextEditingController(text: '20');
 
-  static const LatLng _uaeCenter = LatLng(24.4539, 54.3773);
-  static const Color _brand = Color(0xFF087E75);
+  final FlutterTts tts = FlutterTts();
 
-  String _vehicle = 'Heavy truck';
-  LatLng? _start;
-  LatLng? _destination;
-  LatLng? _current;
+  static const Color green = Color(0xFF008577);
 
-  List<LatLng> _routePoints = [];
-  List<RouteStepInfo> _steps = [];
+  LatLng currentLocation = const LatLng(25.2048, 55.2708);
+  LatLng? startLocation;
+  LatLng? destination;
 
-  int _stepIndex = 0;
-  double _routeDistance = 0;
-  double _routeDuration = 0;
+  StreamSubscription<Position>? positionSubscription;
 
-  bool _busy = false;
-  bool _selectStartOnMap = false;
-  bool _navigationActive = false;
-  bool _followGps = true;
-  bool _voiceNavigation = true;
-  bool _speedAlerts = true;
+  List<LatLng> routePoints = [];
+  List<Place> searchResults = [];
 
-  StreamSubscription<Position>? _positionSubscription;
+  bool gpsReady = false;
+  bool searching = false;
+  bool navigating = false;
+  bool voiceEnabled = true;
+  bool truckMode = true;
+  bool selectingStart = true;
+  bool showVehicleSettings = false;
 
-  DateTime _lastGpsWarning =
-      DateTime.fromMillisecondsSinceEpoch(0);
+  String vehicleType = 'Heavy Truck';
+  String routeMessage = 'Search destination to start your journey';
+  String currentInstruction = '';
+  String searchError = '';
 
-  bool get _isHeavy =>
-      _vehicle.toLowerCase().contains('truck') ||
-      _vehicle.toLowerCase().contains('bus') ||
-      _vehicle.toLowerCase().contains('trailer') ||
-      _vehicle.toLowerCase().contains('coach');
+  List<String> routeInstructions = [];
+  int instructionIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    startGpsTracking();
+    tts.setLanguage('en-US');
+    tts.setSpeechRate(0.48);
+  }
 
   @override
   void dispose() {
-    _positionSubscription?.cancel();
-    _fromController.dispose();
-    _toController.dispose();
-    _weightController.dispose();
-    _heightController.dispose();
-    _tts.stop();
+    positionSubscription?.cancel();
+    searchController.dispose();
+    heightController.dispose();
+    weightController.dispose();
+    tts.stop();
     super.dispose();
   }
 
-  void _message(String message) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(message)),
-      );
-  }
-
-  String _coordinateText(LatLng p) =>
-      '${p.latitude.toStringAsFixed(5)}, '
-      '${p.longitude.toStringAsFixed(5)}';
-
-  Future<bool> _ensureLocationPermission() async {
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      _message('Please turn on GPS / Location.');
-      return false;
-    }
-
-    var permission = await Geolocator.checkPermission();
-
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      _message('Allow location permission in phone settings.');
-      return false;
-    }
-
-    return true;
-  }
-
-  Future<void> _useCurrentLocation({
-    bool moveMap = true,
-  }) async {
-    if (!await _ensureLocationPermission()) return;
-
-    setState(() => _busy = true);
-
+  Future<void> startGpsTracking() async {
     try {
-      final p = await Geolocator.getCurrentPosition(
+      bool serviceEnabled =
+          await Geolocator.isLocationServiceEnabled();
+
+      if (!serviceEnabled) {
+        setState(() => routeMessage = 'Please enable GPS');
+        return;
+      }
+
+      LocationPermission permission =
+          await Geolocator.checkPermission();
+
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        setState(() => routeMessage = 'Location permission required');
+        return;
+      }
+
+      final firstPosition = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
         ),
       );
 
-      final point = LatLng(p.latitude, p.longitude);
+      updatePosition(firstPosition);
 
-      if (!mounted) return;
+      await positionSubscription?.cancel();
 
-      setState(() {
-        _current = point;
-        _start = point;
-        _fromController.text = _coordinateText(point);
-      });
+      positionSubscription = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 5,
+        ),
+      ).listen(
+        updatePosition,
+        onError: (error) {
+          if (mounted) {
+            setState(() => routeMessage = 'GPS tracking error');
+          }
+        },
+      );
 
-      if (moveMap) {
-        _mapController.move(point, 15);
+      if (mounted) {
+        setState(() {
+          gpsReady = true;
+          routeMessage = 'GPS tracking active';
+        });
       }
-    } catch (_) {
-      _message('GPS location could not be found.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() => routeMessage = 'Unable to get GPS location');
+      }
     }
   }
 
-  Future<void> _searchPlace(
-    String query,
-    bool isStart,
-  ) async {
-    final q = query.trim();
+  void updatePosition(Position position) {
+    final newPoint = LatLng(position.latitude, position.longitude);
 
-    if (q.isEmpty) {
-      _message('Enter a UAE place name or coordinates.');
-      return;
+    if (!mounted) return;
+
+    setState(() {
+      currentLocation = newPoint;
+      gpsReady = true;
+    });
+
+    if (navigating) {
+      mapController.move(newPoint, 16);
+
+      checkNavigationProgress(newPoint);
+    }
+  }
+
+  Future<void> goToMyLocation() async {
+    if (!gpsReady) {
+      await startGpsTracking();
     }
 
-    final parts = q.split(',');
+    mapController.move(currentLocation, 16);
 
-    if (parts.length == 2) {
-      final lat = double.tryParse(parts[0].trim());
-      final lon = double.tryParse(parts[1].trim());
+    if (mounted) {
+      setState(() {
+        routeMessage = 'Your current location';
+      });
+    }
+  }
+
+  Future<List<Place>> searchPlaces(String query) async {
+    final coordinatePattern = RegExp(
+      r'^\s*(-?\d+\.?\d*)\s*,\s*(-?\d+\.?\d*)\s*$',
+    );
+
+    final match = coordinatePattern.firstMatch(query);
+
+    if (match != null) {
+      final lat = double.tryParse(match.group(1)!);
+      final lon = double.tryParse(match.group(2)!);
 
       if (lat != null &&
           lon != null &&
-          lat >= -90 &&
-          lat <= 90 &&
-          lon >= -180 &&
-          lon <= 180) {
-        _setPoint(LatLng(lat, lon), isStart);
-        return;
+          lat >= 22 && lat <= 27 &&
+          lon >= 51 && lon <= 57) {
+        return [Place('Selected coordinates', LatLng(lat, lon))];
       }
     }
 
-    setState(() => _busy = true);
+    final encoded = Uri.encodeComponent(query);
 
+    // First search service: Nominatim
     try {
-      final uri = Uri.https(
-        'nominatim.openstreetmap.org',
-        '/search',
-        {
-          'q': q,
-          'format': 'jsonv2',
-          'limit': '1',
-          'countrycodes': 'ae',
-        },
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/search'
+        '?q=$encoded&format=jsonv2&limit=8&countrycodes=ae',
       );
 
       final response = await http.get(
         uri,
-        headers: const {
+        headers: {
           'User-Agent': 'TruckRouteUAE/3.0',
+          'Accept-Language': 'en',
         },
-      ).timeout(const Duration(seconds: 20));
+      ).timeout(const Duration(seconds: 12));
 
-      if (response.statusCode != 200) {
-        _message('Place search is unavailable.');
-        return;
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as List;
+
+        final results = data.map((item) {
+          final lat = double.parse(item['lat'].toString());
+          final lon = double.parse(item['lon'].toString());
+
+          return Place(
+            item['display_name'].toString(),
+            LatLng(lat, lon),
+          );
+        }).toList();
+
+        if (results.isNotEmpty) return results;
       }
+    } catch (_) {}
 
-      final results = jsonDecode(response.body) as List<dynamic>;
-
-      if (results.isEmpty) {
-        _message('Place not found in UAE.');
-        return;
-      }
-
-      final result = results.first as Map<String, dynamic>;
-
-      _setPoint(
-        LatLng(
-          double.parse(result['lat'].toString()),
-          double.parse(result['lon'].toString()),
-        ),
-        isStart,
-      );
-    } catch (_) {
-      _message('Search failed. Check internet connection.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  void _setPoint(LatLng point, bool isStart) {
-    setState(() {
-      if (isStart) {
-        _start = point;
-        _fromController.text = _coordinateText(point);
-      } else {
-        _destination = point;
-        _toController.text = _coordinateText(point);
-      }
-
-      _routePoints = [];
-      _steps = [];
-      _navigationActive = false;
-    });
-
-    _mapController.move(point, 14);
-  }
-
-  void _onMapTap(
-    TapPosition tapPosition,
-    LatLng point,
-  ) {
-    _setPoint(point, _selectStartOnMap);
-
-    _message(
-      _selectStartOnMap
-          ? 'Start point selected.'
-          : 'Destination selected.',
-    );
-  }
-
-  String _maneuverText(
-    Map<String, dynamic> maneuver,
-    String road,
-  ) {
-    final type = (maneuver['type'] ?? 'continue').toString();
-    final modifier = (maneuver['modifier'] ?? '').toString();
-
-    String action;
-
-    switch (type) {
-      case 'depart':
-        action = 'Start';
-        break;
-      case 'arrive':
-        action = 'You have arrived';
-        break;
-      case 'turn':
-        action = 'Turn ${modifier.isEmpty ? 'ahead' : modifier}';
-        break;
-      case 'new name':
-        action = 'Continue';
-        break;
-      case 'merge':
-        action = 'Merge ${modifier.isEmpty ? 'ahead' : modifier}';
-        break;
-      case 'on ramp':
-        action = 'Take the ramp';
-        break;
-      case 'off ramp':
-        action = 'Take the exit ramp';
-        break;
-      case 'fork':
-        action = 'At the fork, keep ${modifier.isEmpty ? 'ahead' : modifier}';
-        break;
-      case 'roundabout':
-      case 'rotary':
-        action = 'Enter the roundabout';
-        break;
-      case 'end of road':
-        action = 'At the end of the road, turn ${modifier.isEmpty ? 'ahead' : modifier}';
-        break;
-      default:
-        action = 'Continue';
-    }
-
-    return road.isEmpty ? action : '$action onto $road';
-  }
-
-  Future<void> _buildRoute() async {
-    if (_start == null) {
-      await _useCurrentLocation();
-
-      if (_start == null) return;
-    }
-
-    if (_destination == null) {
-      _message('Please search for a destination first.');
-      return;
-    }
-
-    setState(() => _busy = true);
-
+    // Backup search service: Photon
     try {
-      final a = _start!;
-      final b = _destination!;
-
       final uri = Uri.parse(
-        'https://router.project-osrm.org/route/v1/driving/'
-        '${a.longitude},${a.latitude};'
-        '${b.longitude},${b.latitude}'
-        '?overview=full&geometries=geojson&steps=true',
+        'https://photon.komoot.io/api/?q=$encoded&limit=8',
       );
 
       final response = await http.get(uri).timeout(
-        const Duration(seconds: 30),
+        const Duration(seconds: 12),
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final features = data['features'] as List;
+
+        final results = <Place>[];
+
+        for (final item in features) {
+          final properties = item['properties'];
+          final country = properties['country']?.toString() ?? '';
+
+          if (country.isNotEmpty &&
+              !country.toLowerCase().contains('united arab emirates') &&
+              !country.toLowerCase().contains('uae')) {
+            continue;
+          }
+
+          final coordinates =
+              item['geometry']['coordinates'] as List;
+
+          final lon = (coordinates[0] as num).toDouble();
+          final lat = (coordinates[1] as num).toDouble();
+
+          final name = [
+            properties['name'],
+            properties['city'],
+            properties['state'],
+            country,
+          ].where((x) => x != null && x.toString().isNotEmpty)
+              .join(', ');
+
+          if (name.isNotEmpty) {
+            results.add(Place(name, LatLng(lat, lon)));
+          }
+        }
+
+        return results;
+      }
+    } catch (_) {}
+
+    return [];
+  }
+
+  Future<void> performSearch() async {
+    final query = searchController.text.trim();
+
+    if (query.isEmpty) return;
+
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      searching = true;
+      searchError = '';
+      searchResults = [];
+    });
+
+    final results = await searchPlaces(query);
+
+    if (!mounted) return;
+
+    setState(() {
+      searching = false;
+      searchResults = results;
+
+      if (results.isEmpty) {
+        searchError = 'No results found. Check internet or try another name.';
+      }
+    });
+  }
+
+  void selectPlace(Place place) {
+    setState(() {
+      if (selectingStart) {
+        startLocation = place.point;
+        routeMessage = 'Start location selected';
+      } else {
+        destination = place.point;
+        routeMessage = 'Destination selected';
+      }
+
+      searchController.text = place.name;
+      searchResults = [];
+    });
+
+    mapController.move(place.point, 15);
+  }
+
+  void handleMapTap(LatLng point) {
+    setState(() {
+      if (selectingStart) {
+        startLocation = point;
+        routeMessage = 'Start point selected on map';
+      } else {
+        destination = point;
+        routeMessage = 'Destination selected on map';
+      }
+    });
+  }
+
+  Future<void> findRoute() async {
+    if (destination == null) {
+      setState(() => routeMessage = 'Please select destination first');
+      return;
+    }
+
+    final start = startLocation ?? currentLocation;
+    final end = destination!;
+
+    setState(() {
+      searching = true;
+      routeMessage = 'Finding route...';
+      routePoints = [];
+      routeInstructions = [];
+    });
+
+    try {
+      final url = Uri.parse(
+        'https://router.project-osrm.org/route/v1/driving/'
+        '${start.longitude},${start.latitude};'
+        '${end.longitude},${end.latitude}'
+        '?overview=full&geometries=geojson&steps=true',
+      );
+
+      final response = await http.get(url).timeout(
+        const Duration(seconds: 25),
       );
 
       if (response.statusCode != 200) {
-        _message('Route service is unavailable.');
-        return;
+        throw Exception('Route service unavailable');
       }
 
-      final data = jsonDecode(response.body)
-          as Map<String, dynamic>;
+      final data = jsonDecode(response.body);
 
       if (data['code'] != 'Ok' ||
           (data['routes'] as List).isEmpty) {
-        _message('No route found.');
-        return;
+        throw Exception('No route found');
       }
 
-      final route = (data['routes'] as List).first
-          as Map<String, dynamic>;
+      final route = data['routes'][0];
+      final coordinates =
+          route['geometry']['coordinates'] as List;
 
-      final geometry =
-          route['geometry']['coordinates'] as List<dynamic>;
-
-      final points = geometry.map((c) {
+      final points = coordinates.map((coordinate) {
         return LatLng(
-          (c[1] as num).toDouble(),
-          (c[0] as num).toDouble(),
+          (coordinate[1] as num).toDouble(),
+          (coordinate[0] as num).toDouble(),
         );
       }).toList();
 
-      final steps = <RouteStepInfo>[];
+      final instructions = <String>[];
+      final legs = route['legs'] as List;
 
-      for (final leg in route['legs'] as List<dynamic>) {
-        for (final step in leg['steps'] as List<dynamic>) {
-          final s = step as Map<String, dynamic>;
-          final m = s['maneuver'] as Map<String, dynamic>;
-          final loc = m['location'] as List<dynamic>;
-          final road = (s['name'] ?? '').toString();
+      for (final leg in legs) {
+        for (final step in leg['steps']) {
+          final name = step['name']?.toString() ?? '';
+          final maneuver = step['maneuver'];
+          final type = maneuver['type']?.toString() ?? 'continue';
+          final modifier = maneuver['modifier']?.toString() ?? '';
 
-          steps.add(
-            RouteStepInfo(
-              LatLng(
-                (loc[1] as num).toDouble(),
-                (loc[0] as num).toDouble(),
-              ),
-              _maneuverText(m, road),
-              (s['distance'] as num?)?.toDouble() ?? 0,
-            ),
-          );
+          String instruction = type.replaceAll('_', ' ');
+
+          if (modifier.isNotEmpty) {
+            instruction += ' $modifier';
+          }
+
+          if (name.isNotEmpty) {
+            instruction += ' onto $name';
+          }
+
+          instructions.add(instruction);
         }
       }
 
       if (!mounted) return;
 
       setState(() {
-        _routePoints = points;
-        _steps = steps;
-        _stepIndex = steps.length > 1 ? 1 : 0;
-        _routeDistance =
-            (route['distance'] as num).toDouble();
-        _routeDuration =
-            (route['duration'] as num).toDouble();
-        _navigationActive = false;
+        routePoints = points;
+        routeInstructions = instructions;
+        searching = false;
+
+        final distanceKm =
+            (route['distance'] as num).toDouble() / 1000;
+
+        final durationMin =
+            (route['duration'] as num).toDouble() / 60;
+
+        routeMessage =
+            '${distanceKm.toStringAsFixed(1)} km • '
+            '${durationMin.round()} min (estimated)';
       });
 
       if (points.isNotEmpty) {
-        final bounds = LatLngBounds.fromPoints(points);
-
-        _mapController.fitCamera(
-          CameraFit.bounds(
-            bounds: bounds,
-            padding: const EdgeInsets.all(45),
-          ),
+        mapController.move(
+          points[points.length ~/ 2],
+          11,
         );
       }
+    } catch (e) {
+      if (!mounted) return;
 
-      _message('Route ready. Check road signs and restrictions.');
-    } catch (_) {
-      _message('Could not calculate route. Check internet.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      setState(() {
+        searching = false;
+        routeMessage = 'Could not find route. Try again.';
+      });
     }
   }
 
-  String get _currentInstruction => _steps.isEmpty
-      ? 'Follow the route.'
-      : _steps[
-          _stepIndex.clamp(0, _steps.length - 1).toInt()
-        ].instruction;
-
-  Future<void> _startNavigation() async {
-    if (_routePoints.isEmpty) {
-      await _buildRoute();
-
-      if (_routePoints.isEmpty) return;
+  Future<void> startNavigation() async {
+    if (routePoints.isEmpty) {
+      await findRoute();
+      if (routePoints.isEmpty) return;
     }
-
-    if (!await _ensureLocationPermission()) return;
 
     setState(() {
-      _navigationActive = true;
-      _followGps = true;
+      navigating = true;
+      instructionIndex = 0;
+
+      currentInstruction = routeInstructions.isNotEmpty
+          ? routeInstructions.first
+          : 'Continue to destination';
     });
 
-    if (_voiceNavigation) {
-      await _tts.setLanguage('en-US');
-      await _tts.setSpeechRate(0.48);
-      await _tts.speak(
-        'Navigation started. $_currentInstruction',
-      );
+    if (voiceEnabled) {
+      await tts.speak(currentInstruction);
     }
 
-    await _positionSubscription?.cancel();
-
-    _positionSubscription = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 8,
-      ),
-    ).listen(
-      _onPosition,
-      onError: (_) {
-        _message('GPS tracking stopped. Check permissions.');
-      },
-    );
-
-    _message('Navigation started inside TruckRoute UAE.');
+    await goToMyLocation();
   }
 
-  void _onPosition(Position position) {
-    final point = LatLng(
-      position.latitude,
-      position.longitude,
-    );
+  void checkNavigationProgress(LatLng position) {
+    if (!navigating || routePoints.isEmpty) return;
 
-    if (!mounted) return;
+    double nearestDistance = double.infinity;
+    int nearestIndex = 0;
 
-    setState(() => _current = point);
-
-    if (_navigationActive && _steps.isNotEmpty) {
-      final step = _steps[
-        _stepIndex.clamp(0, _steps.length - 1).toInt()
-      ];
-
-      final distance = const Distance().as(
-        LengthUnit.Meter,
-        point,
-        step.point,
+    for (int i = 0; i < routePoints.length; i++) {
+      final distance = Geolocator.distanceBetween(
+        position.latitude,
+        position.longitude,
+        routePoints[i].latitude,
+        routePoints[i].longitude,
       );
 
-      if (distance < 55 && _stepIndex < _steps.length - 1) {
-        setState(() => _stepIndex++);
-
-        if (_voiceNavigation) {
-          _tts.speak(_currentInstruction);
-        }
-      }
-
-      if (position.speed >= 0 &&
-          _speedAlerts &&
-          position.speed * 3.6 > 130) {
-        final now = DateTime.now();
-
-        if (now.difference(_lastGpsWarning).inSeconds > 45) {
-          _lastGpsWarning = now;
-          _message('Speed alert: check the posted speed limit.');
-        }
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestIndex = i;
       }
     }
 
-    if (_navigationActive && _followGps) {
-      _mapController.move(point, 16);
+    if (routeInstructions.isNotEmpty &&
+        nearestIndex > instructionIndex &&
+        instructionIndex < routeInstructions.length - 1) {
+      instructionIndex++;
+
+      currentInstruction =
+          routeInstructions[instructionIndex];
+
+      if (voiceEnabled) {
+        tts.speak(currentInstruction);
+      }
+
+      if (mounted) setState(() {});
     }
   }
 
-  Future<void> _stopNavigation() async {
-    await _positionSubscription?.cancel();
-    _positionSubscription = null;
+  void stopNavigation() {
+    setState(() {
+      navigating = false;
+      currentInstruction = '';
+      routeMessage = 'Navigation stopped';
+    });
 
-    await _tts.stop();
-
-    if (mounted) {
-      setState(() => _navigationActive = false);
-    }
-
-    _message('Navigation stopped.');
+    tts.stop();
   }
 
-  String _distanceText(double metres) => metres >= 1000
-      ? '${(metres / 1000).toStringAsFixed(1)} km'
-      : '${metres.round()} m';
+  void clearRoute() {
+    setState(() {
+      destination = null;
+      startLocation = null;
+      routePoints = [];
+      routeInstructions = [];
+      navigating = false;
+      routeMessage = 'Search destination to start your journey';
+    });
 
-  Widget _infoTile(String title, String value) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: _brand.withOpacity(.09),
-        borderRadius: BorderRadius.circular(12),
+    tts.stop();
+  }
+
+  Widget roundButton(IconData icon, VoidCallback onTap) {
+    return Material(
+      color: Colors.white,
+      elevation: 3,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Icon(icon, color: green, size: 25),
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 12,
-              color: Colors.black54,
+    );
+  }
+
+  Widget searchBox() {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(15),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.12),
+                blurRadius: 10,
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.search, color: green, size: 27),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: searchController,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => performSearch(),
+                  decoration: const InputDecoration(
+                    hintText: 'Search Dubai, Abu Dhabi, UAE...',
+                    border: InputBorder.none,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: searching ? null : performSearch,
+                icon: searching
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(Icons.arrow_forward, color: green),
+              ),
+            ],
+          ),
+        ),
+
+        if (searchError.isNotEmpty)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              searchError,
+              style: const TextStyle(color: Colors.red),
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            value,
-            style: const TextStyle(fontWeight: FontWeight.bold),
+
+        if (searchResults.isNotEmpty)
+          Container(
+            constraints: const BoxConstraints(maxHeight: 220),
+            margin: const EdgeInsets.only(top: 6),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: searchResults.length,
+              itemBuilder: (context, index) {
+                final place = searchResults[index];
+
+                return ListTile(
+                  leading: const Icon(
+                    Icons.location_on,
+                    color: green,
+                  ),
+                  title: Text(
+                    place.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => selectPlace(place),
+                );
+              },
+            ),
           ),
-        ],
+      ],
+    );
+  }
+
+  Widget actionButton(
+    String text,
+    IconData icon,
+    VoidCallback onTap,
+  ) {
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, color: green),
+      label: Text(
+        text,
+        style: const TextStyle(
+          color: green,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      style: OutlinedButton.styleFrom(
+        side: const BorderSide(color: green),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 13,
+          vertical: 12,
+        ),
+      ),
+    );
+  }
+
+  Widget vehicleSettings() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Vehicle profile',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          value: vehicleType,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            labelText: 'Vehicle type',
+          ),
+          items: [
+            'Car',
+            'SUV',
+            'Pickup',
+            'Light Truck',
+            'Heavy Truck',
+            '10/12 Wheel Truck',
+            'Trailer',
+            'Heavy Bus',
+            'School Bus',
+            'Passenger Coach',
+          ].map((type) {
+            return DropdownMenuItem(
+              value: type,
+              child: Text(type),
+            );
+          }).toList(),
+          onChanged: (value) {
+            if (value != null) {
+              setState(() {
+                vehicleType = value;
+                truckMode = value != 'Car' &&
+                    value != 'SUV' &&
+                    value != 'Pickup';
+              });
+            }
+          },
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: heightController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Height (metres)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: weightController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Weight (tonnes)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Vehicle settings are saved in the interface. '
+          'The public routing service below does not enforce '
+          'UAE truck height, weight or road restrictions.',
+          style: TextStyle(fontSize: 11, color: Colors.red),
+        ),
+      ],
+    );
+  }
+
+  Widget bottomPanel() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+      decoration: const BoxDecoration(
+        color: Color(0xFFF8FBFA),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(22),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.black26,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            searchBox(),
+
+            const SizedBox(height: 10),
+
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                actionButton(
+                  'Use GPS',
+                  Icons.my_location,
+                  goToMyLocation,
+                ),
+                actionButton(
+                  'Pick start',
+                  Icons.flag,
+                  () {
+                    setState(() {
+                      selectingStart = true;
+                      routeMessage = 'Tap map to select start';
+                    });
+                  },
+                ),
+                actionButton(
+                  'Pick destination',
+                  Icons.place,
+                  () {
+                    setState(() {
+                      selectingStart = false;
+                      routeMessage = 'Tap map to select destination';
+                    });
+                  },
+                ),
+                actionButton(
+                  'Vehicle',
+                  Icons.local_shipping,
+                  () {
+                    setState(() {
+                      showVehicleSettings = !showVehicleSettings;
+                    });
+                  },
+                ),
+              ],
+            ),
+
+            if (showVehicleSettings) ...[
+              const SizedBox(height: 12),
+              vehicleSettings(),
+            ],
+
+            const SizedBox(height: 10),
+
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Voice navigation',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: voiceEnabled,
+                  activeColor: green,
+                  onChanged: (value) {
+                    setState(() => voiceEnabled = value);
+                  },
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 4),
+
+            Text(
+              routeMessage,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                color: green,
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            if (navigating) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: green,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  currentInstruction,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            SizedBox(
+              width: double.infinity,
+              height: 54,
+              child: ElevatedButton.icon(
+                onPressed: searching
+                    ? null
+                    : navigating
+                        ? stopNavigation
+                        : routePoints.isEmpty
+                            ? findRoute
+                            : startNavigation,
+                icon: Icon(
+                  navigating ? Icons.stop : Icons.navigation,
+                ),
+                label: Text(
+                  navigating
+                      ? 'Stop Navigation'
+                      : routePoints.isEmpty
+                          ? 'Find Route'
+                          : 'Start Navigation',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 17,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: green,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ),
+
+            if (routePoints.isNotEmpty && !navigating)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: clearRoute,
+                  icon: const Icon(Icons.clear),
+                  label: const Text('Clear route'),
+                ),
+              ),
+
+            const SizedBox(height: 5),
+            const Text(
+              'Map data © OpenStreetMap contributors. '
+              'Public route service is car-based and is NOT '
+              'a verified legal truck route.',
+              style: TextStyle(
+                fontSize: 10,
+                color: Colors.black54,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final markers = <Marker>[
-      if (_start != null)
-        Marker(
-          point: _start!,
-          width: 42,
-          height: 42,
-          child: const Icon(
-            Icons.trip_origin,
-            color: Colors.green,
-            size: 34,
-          ),
-        ),
-      if (_destination != null)
-        Marker(
-          point: _destination!,
-          width: 46,
-          height: 46,
-          child: const Icon(
-            Icons.location_pin,
-            color: Colors.red,
-            size: 42,
-          ),
-        ),
-      if (_current != null)
-        Marker(
-          point: _current!,
-          width: 48,
-          height: 48,
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.blue.withOpacity(.16),
-              shape: BoxShape.circle,
-            ),
-            child: const Center(
-              child: Icon(
-                Icons.navigation,
-                color: Colors.blue,
-                size: 30,
-              ),
-            ),
-          ),
-        ),
-    ];
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'TruckRoute UAE',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: _brand,
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            tooltip: 'My location',
-            onPressed: _busy ? null : _useCurrentLocation,
-            icon: const Icon(Icons.my_location),
-          ),
-        ],
-      ),
       body: Column(
         children: [
           Expanded(
-            flex: _navigationActive ? 6 : 5,
             child: Stack(
               children: [
                 FlutterMap(
-                  mapController: _mapController,
+                  mapController: mapController,
                   options: MapOptions(
-                    initialCenter: _uaeCenter,
-                    initialZoom: 7.2,
-                    onTap: _onMapTap,
+                    initialCenter: currentLocation,
+                    initialZoom: 12,
+                    onTap: (tapPosition, point) {
+                      handleMapTap(point);
+                    },
                   ),
                   children: [
                     TileLayer(
@@ -646,315 +972,156 @@ class _MapHomePageState extends State<MapHomePage> {
                           'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                       userAgentPackageName: 'com.truckroute.uae',
                     ),
-                    if (_routePoints.length > 1)
+
+                    if (routePoints.isNotEmpty)
                       PolylineLayer(
                         polylines: [
                           Polyline(
-                            points: _routePoints,
+                            points: routePoints,
                             strokeWidth: 6,
                             color: Colors.blue,
                           ),
                         ],
                       ),
-                    MarkerLayer(markers: markers),
-                    const RichAttributionWidget(
-                      attributions: [
-                        TextSourceAttribution(
-                          '© OpenStreetMap contributors',
+
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: currentLocation,
+                          width: 45,
+                          height: 45,
+                          child: const Icon(
+                            Icons.navigation,
+                            color: Colors.blue,
+                            size: 35,
+                          ),
                         ),
+
+                        if (startLocation != null)
+                          Marker(
+                            point: startLocation!,
+                            width: 42,
+                            height: 42,
+                            child: const Icon(
+                              Icons.trip_origin,
+                              color: Colors.green,
+                              size: 32,
+                            ),
+                          ),
+
+                        if (destination != null)
+                          Marker(
+                            point: destination!,
+                            width: 45,
+                            height: 45,
+                            child: const Icon(
+                              Icons.location_on,
+                              color: Colors.red,
+                              size: 42,
+                            ),
+                          ),
                       ],
                     ),
                   ],
                 ),
-                if (_navigationActive)
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    top: 12,
-                    child: Card(
-                      color: Colors.white,
-                      elevation: 5,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.turn_right,
-                              color: _brand,
-                              size: 32,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    _currentInstruction,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                                    ),
-                                  ),
-                                  if (_steps.isNotEmpty)
-                                    Text(
-                                      'Next step ${_stepIndex + 1} of ${_steps.length}',
-                                      style: const TextStyle(
-                                        color: Colors.black54,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 8,
+                  left: 12,
+                  right: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 15,
+                      vertical: 13,
                     ),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            flex: _navigationActive ? 4 : 5,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 18),
-              children: [
-                if (_navigationActive) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _infoTile(
-                          'Distance',
-                          _distanceText(_routeDistance),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _infoTile(
-                          'Estimated time',
-                          '${(_routeDuration / 60).round()} min',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.red,
-                    ),
-                    onPressed: _stopNavigation,
-                    icon: const Icon(Icons.stop),
-                    label: const Text('Stop Navigation'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Keep map following GPS'),
-                    value: _followGps,
-                    onChanged: (v) =>
-                        setState(() => _followGps = v),
-                  ),
-                ] else ...[
-                  const Text(
-                    'Plan your journey',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    value: _vehicle,
-                    decoration: const InputDecoration(
-                      labelText: 'Vehicle type',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      'Car',
-                      'SUV / 4x4',
-                      'Pickup',
-                      'Light truck',
-                      'Heavy truck',
-                      '10/12-wheel truck',
-                      'Trailer',
-                      'Heavy bus',
-                      'School bus',
-                      'Passenger coach',
-                    ].map((v) {
-                      return DropdownMenuItem(
-                        value: v,
-                        child: Text(v),
-                      );
-                    }).toList(),
-                    onChanged: (v) {
-                      setState(() => _vehicle = v ?? 'Heavy truck');
-                    },
-                  ),
-                  if (_isHeavy) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _weightController,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Weight (tonnes)',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _heightController,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Height (metres)',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
+                    decoration: BoxDecoration(
+                      color: green,
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black26,
+                          blurRadius: 8,
                         ),
                       ],
                     ),
-                  ],
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _fromController,
-                    decoration: InputDecoration(
-                      labelText: 'Start location',
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(
-                        Icons.trip_origin,
-                        color: Colors.green,
-                      ),
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.search),
-                        onPressed: _busy
-                            ? null
-                            : () => _searchPlace(
-                                  _fromController.text,
-                                  true,
-                                ),
-                      ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.local_shipping,
+                          color: Colors.white,
+                          size: 28,
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'TruckRoute UAE',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 21,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          gpsReady
+                              ? Icons.gps_fixed
+                              : Icons.gps_not_fixed,
+                          color: Colors.white,
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _toController,
-                    decoration: InputDecoration(
-                      labelText: 'Destination in UAE',
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(
-                        Icons.location_pin,
-                        color: Colors.red,
-                      ),
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.search),
-                        onPressed: _busy
-                            ? null
-                            : () => _searchPlace(
-                                  _toController.text,
-                                  false,
-                                ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
+                ),
+
+                Positioned(
+                  right: 14,
+                  top: 85,
+                  child: Column(
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : _useCurrentLocation,
-                        icon: const Icon(Icons.my_location),
-                        label: const Text('Use GPS'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          setState(() => _selectStartOnMap = true);
-                          _message('Tap map to select start.');
-                        },
-                        icon: const Icon(Icons.flag),
-                        label: const Text('Pick start'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          setState(() => _selectStartOnMap = false);
-                          _message('Tap map to select destination.');
-                        },
-                        icon: const Icon(Icons.place),
-                        label: const Text('Pick destination'),
-                      ),
+                      roundButton(Icons.my_location, goToMyLocation),
+                      const SizedBox(height: 10),
+                      roundButton(Icons.add, () {
+                        mapController.move(
+                          mapController.camera.center,
+                          mapController.camera.zoom + 1,
+                        );
+                      }),
+                      const SizedBox(height: 8),
+                      roundButton(Icons.remove, () {
+                        mapController.move(
+                          mapController.camera.center,
+                          mapController.camera.zoom - 1,
+                        );
+                      }),
                     ],
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Voice navigation'),
-                    value: _voiceNavigation,
-                    onChanged: (v) =>
-                        setState(() => _voiceNavigation = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Speed reminder'),
-                    value: _speedAlerts,
-                    onChanged: (v) =>
-                        setState(() => _speedAlerts = v),
-                  ),
-                  if (_busy) const LinearProgressIndicator(),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _brand,
-                      minimumSize: const Size.fromHeight(50),
-                    ),
-                    onPressed: _busy ? null : _buildRoute,
-                    icon: const Icon(Icons.alt_route),
-                    label: const Text('Find Route'),
-                  ),
-                  if (_routePoints.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    _infoTile(
-                      'Route',
-                      '${_distanceText(_routeDistance)}  •  '
-                          '${(_routeDuration / 60).round()} min estimated',
-                    ),
-                    const SizedBox(height: 8),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.green,
-                        minimumSize: const Size.fromHeight(50),
+                ),
+
+                if (navigating)
+                  Positioned(
+                    top: MediaQuery.of(context).padding.top + 75,
+                    left: 12,
+                    right: 75,
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: green,
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      onPressed: _startNavigation,
-                      icon: const Icon(Icons.navigation),
-                      label: const Text(
-                        'Start Navigation in TruckRoute',
+                      child: Text(
+                        currentInstruction,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withOpacity(.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Text(
-                      'IMPORTANT: This version uses a public car-routing '
-                      'service. It does NOT calculate legal heavy-truck '
-                      'or bus routes, UAE height/weight restrictions, live '
-                      'traffic, verified speed cameras or police radar. '
-                      'Route guidance is experimental. Follow road signs '
-                      'and official rules. Do not rely on this app alone '
-                      'for commercial vehicle routing.',
-                      style: TextStyle(fontSize: 12),
-                    ),
                   ),
-                ],
               ],
             ),
           ),
+
+          bottomPanel(),
         ],
       ),
     );
