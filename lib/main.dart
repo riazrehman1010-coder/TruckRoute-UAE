@@ -3,16 +3,17 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
-import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-void main() => runApp(const TruckRouteApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const TruckRouteApp());
+}
 
 class TruckRouteApp extends StatelessWidget {
   const TruckRouteApp({super.key});
@@ -20,109 +21,152 @@ class TruckRouteApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
       title: 'TruckRoute UAE',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorSchemeSeed: Colors.teal,
+        colorSchemeSeed: Colors.orange,
+        brightness: Brightness.dark,
         useMaterial3: true,
       ),
-      home: const MapHomePage(),
+      home: const TruckHome(),
     );
   }
 }
 
-class MapHomePage extends StatefulWidget {
-  const MapHomePage({super.key});
+class CameraReport {
+  final String type;
+  final double lat;
+  final double lon;
+  final String status;
+  final DateTime time;
 
-  @override
-  State<MapHomePage> createState() => _MapHomePageState();
+  CameraReport({
+    required this.type,
+    required this.lat,
+    required this.lon,
+    required this.status,
+    required this.time,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    'lat': lat,
+    'lon': lon,
+    'status': status,
+    'time': time.toIso8601String(),
+  };
+
+  factory CameraReport.fromJson(Map<String, dynamic> json) {
+    return CameraReport(
+      type: json['type'] ?? 'Camera report',
+      lat: (json['lat'] as num).toDouble(),
+      lon: (json['lon'] as num).toDouble(),
+      status: json['status'] ?? 'Unverified',
+      time: DateTime.tryParse(json['time'] ?? '') ?? DateTime.now(),
+    );
+  }
 }
 
-class _MapHomePageState extends State<MapHomePage> {
-  final MapController _mapController = MapController();
+class TruckHome extends StatefulWidget {
+  const TruckHome({super.key});
 
-  final _fromController = TextEditingController();
-  final _toController = TextEditingController();
-  final _weightController = TextEditingController();
-  final _heightController = TextEditingController();
-  final _speedLimitController = TextEditingController(text: '120');
+  @override
+  State<TruckHome> createState() => _TruckHomeState();
+}
 
-  static const LatLng _uaeCenter = LatLng(25.2048, 55.2708);
+class _TruckHomeState extends State<TruckHome> {
+  final MapController mapController = MapController();
+  final TextEditingController searchController = TextEditingController();
+  final TextEditingController speedController =
+      TextEditingController(text: '120');
+  final TextEditingController weightController =
+      TextEditingController();
+  final TextEditingController heightController =
+      TextEditingController();
 
-  String _vehicle = 'Car';
-  bool _selectStartOnMap = false;
-  bool _busy = false;
-  bool _speedAlerts = true;
-  bool _speedTracking = false;
-  bool _speedWarningShown = false;
+  final LatLng uaeCenter = const LatLng(24.4539, 54.3773);
 
-  LatLng? _start;
-  LatLng? _destination;
-  LatLng? _currentLocation;
+  LatLng currentLocation = const LatLng(24.4539, 54.3773);
+  LatLng? destination;
+  LatLng? routeStart;
 
-  double _speedKmh = 0;
-  double? _routeDistanceKm;
-  double? _routeDurationMin;
+  StreamSubscription<Position>? positionSubscription;
 
-  List<LatLng> _routePoints = [];
-  List<Map<String, dynamic>> _favorites = [];
+  String vehicle = 'Car';
+  double currentSpeed = 0;
+  double speedLimit = 120;
 
-  StreamSubscription<Position>? _positionSubscription;
+  bool gpsEnabled = false;
+  bool loading = false;
+  bool speedAlertEnabled = true;
+
+  List<LatLng> routePoints = [];
+  List<CameraReport> reports = [];
+
+  final List<String> vehicles = [
+    'Car',
+    'SUV / 4x4',
+    'Pickup',
+    'Light Truck',
+    'Heavy Truck',
+    '10/12 Wheel Truck',
+    'Trailer',
+    'Heavy Bus',
+    'School Bus',
+    'Passenger Coach',
+  ];
 
   @override
   void initState() {
     super.initState();
-    _loadFavorites();
+    loadReports();
+    startGps();
   }
 
   @override
   void dispose() {
-    _positionSubscription?.cancel();
-    _mapController.dispose();
-    _fromController.dispose();
-    _toController.dispose();
-    _weightController.dispose();
-    _heightController.dispose();
-    _speedLimitController.dispose();
+    positionSubscription?.cancel();
+    searchController.dispose();
+    speedController.dispose();
+    weightController.dispose();
+    heightController.dispose();
     super.dispose();
   }
 
-  void _message(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+  Future<void> loadReports() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('truckroute_reports_v4');
+
+    if (saved == null) return;
+
+    try {
+      final List data = jsonDecode(saved);
+      if (!mounted) return;
+      setState(() {
+        reports = data
+            .map((e) => CameraReport.fromJson(e))
+            .toList();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> saveReports() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'truckroute_reports_v4',
+      jsonEncode(reports.map((e) => e.toJson()).toList()),
     );
   }
 
-  String _coordinateText(LatLng point) =>
-      '${point.latitude.toStringAsFixed(5)}, '
-      '${point.longitude.toStringAsFixed(5)}';
+  Future<void> startGps() async {
+    bool service = await Geolocator.isLocationServiceEnabled();
 
-  void _setPoint(LatLng point, bool isStart) {
-    setState(() {
-      if (isStart) {
-        _start = point;
-        _fromController.text = _coordinateText(point);
-      } else {
-        _destination = point;
-        _toController.text = _coordinateText(point);
-      }
-
-      _routePoints = [];
-      _routeDistanceKm = null;
-      _routeDurationMin = null;
-    });
-
-    _mapController.move(point, 13);
-  }
-
-  Future<bool> _checkLocationPermission() async {
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      _message('Please turn on GPS.');
-      return false;
+    if (!service) {
+      showMessage('Please turn on GPS.');
+      return;
     }
 
-    var permission = await Geolocator.checkPermission();
+    LocationPermission permission = await Geolocator.checkPermission();
 
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
@@ -130,806 +174,565 @@ class _MapHomePageState extends State<MapHomePage> {
 
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
-      _message('Please allow location permission in App settings.');
-      return false;
-    }
-
-    return true;
-  }
-
-  Future<void> _useCurrentLocation() async {
-    setState(() => _busy = true);
-
-    try {
-      if (!await _checkLocationPermission()) return;
-
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-        ),
-      );
-
-      final point = LatLng(position.latitude, position.longitude);
-
-      if (!mounted) return;
-
-      setState(() => _currentLocation = point);
-      _setPoint(point, true);
-      _message('Current GPS location selected.');
-    } catch (e) {
-      _message('GPS error. Please try again.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _searchPlace(String query, bool isStart) async {
-    if (query.trim().isEmpty) {
-      _message('Enter a place or coordinates.');
+      showMessage('Location permission is required.');
       return;
     }
 
-    final parts = query.split(',');
+    gpsEnabled = true;
 
-    if (parts.length == 2) {
-      final lat = double.tryParse(parts[0].trim());
-      final lon = double.tryParse(parts[1].trim());
+    try {
+      Position position = await Geolocator.getCurrentPosition();
 
-      if (lat != null &&
-          lon != null &&
-          lat >= -90 &&
-          lat <= 90 &&
-          lon >= -180 &&
-          lon <= 180) {
-        _setPoint(LatLng(lat, lon), isStart);
-        return;
-      }
+      updatePosition(position);
+
+      positionSubscription =
+          Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 5,
+        ),
+      ).listen(updatePosition);
+    } catch (_) {
+      showMessage('Unable to get GPS location.');
     }
+  }
 
-    setState(() => _busy = true);
+  void updatePosition(Position position) {
+    if (!mounted) return;
+
+    setState(() {
+      currentLocation = LatLng(
+        position.latitude,
+        position.longitude,
+      );
+      currentSpeed = position.speed * 3.6;
+    });
+
+    if (speedAlertEnabled &&
+        currentSpeed > speedLimit &&
+        currentSpeed > 5) {
+      showMessage('Speed warning! Slow down.');
+    }
+  }
+
+  void showMessage(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> searchPlace() async {
+    final query = searchController.text.trim();
+
+    if (query.isEmpty) return;
+
+    setState(() => loading = true);
 
     try {
       final uri = Uri.https(
         'nominatim.openstreetmap.org',
         '/search',
         {
-          'q': query,
-          'format': 'jsonv2',
+          'q': '$query, UAE',
+          'format': 'json',
           'limit': '1',
-          'countrycodes': 'ae',
         },
       );
 
       final response = await http.get(
         uri,
-        headers: const {'User-Agent': 'TruckRouteUAE/3.0'},
+        headers: {
+          'User-Agent': 'TruckRouteUAE/4.0',
+        },
       );
 
-      if (response.statusCode != 200) {
-        _message('Search unavailable. Try again.');
-        return;
+      final data = jsonDecode(response.body);
+
+      if (data.isNotEmpty) {
+        final point = LatLng(
+          double.parse(data[0]['lat']),
+          double.parse(data[0]['lon']),
+        );
+
+        setState(() {
+          destination = point;
+          mapController.move(point, 14);
+        });
+      } else {
+        showMessage('Location not found.');
       }
-
-      final results = jsonDecode(response.body) as List;
-
-      if (results.isEmpty) {
-        _message('Place not found in UAE.');
-        return;
-      }
-
-      final result = results.first;
-      final point = LatLng(
-        double.parse(result['lat'].toString()),
-        double.parse(result['lon'].toString()),
-      );
-
-      _setPoint(point, isStart);
-    } catch (e) {
-      _message('Search failed. Check internet.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    } catch (_) {
+      showMessage('Search failed. Check internet.');
     }
+
+    if (mounted) setState(() => loading = false);
   }
 
-  Future<void> _getRoute() async {
-    if (_start == null || _destination == null) {
-      _message('Select starting point and destination first.');
+  Future<void> calculateRoute() async {
+    if (destination == null) {
+      showMessage('Search or select a destination first.');
       return;
     }
 
-    setState(() => _busy = true);
+    setState(() => loading = true);
 
     try {
-      final uri = Uri.parse(
+      final start = currentLocation;
+      final end = destination!;
+
+      final url = Uri.parse(
         'https://router.project-osrm.org/route/v1/driving/'
-        '${_start!.longitude},${_start!.latitude};'
-        '${_destination!.longitude},${_destination!.latitude}'
+        '${start.longitude},${start.latitude};'
+        '${end.longitude},${end.latitude}'
         '?overview=full&geometries=geojson',
       );
 
-      final response = await http.get(uri);
-
-      if (response.statusCode != 200) {
-        _message('Route service unavailable.');
-        return;
-      }
-
+      final response = await http.get(url);
       final data = jsonDecode(response.body);
-      final routes = data['routes'] as List;
 
-      if (routes.isEmpty) {
-        _message('No route found.');
-        return;
-      }
+      if (data['routes'] == null ||
+          (data['routes'] as List).isEmpty) {
+        showMessage('No route found.');
+      } else {
+        final coordinates =
+            data['routes'][0]['geometry']['coordinates'] as List;
 
-      final route = routes.first;
-      final coordinates = route['geometry']['coordinates'] as List;
+        setState(() {
+          routePoints = coordinates.map((point) {
+            return LatLng(
+              (point[1] as num).toDouble(),
+              (point[0] as num).toDouble(),
+            );
+          }).toList();
+        });
 
-      final points = coordinates.map<LatLng>((p) {
-        return LatLng(
-          (p[1] as num).toDouble(),
-          (p[0] as num).toDouble(),
-        );
-      }).toList();
+        final bounds = LatLngBounds.fromPoints(routePoints);
 
-      if (!mounted) return;
-
-      setState(() {
-        _routePoints = points;
-        _routeDistanceKm =
-            (route['distance'] as num).toDouble() / 1000;
-        _routeDurationMin =
-            (route['duration'] as num).toDouble() / 60;
-      });
-
-      if (points.isNotEmpty) {
-        _mapController.fitCamera(
-          CameraFit.coordinates(
-            coordinates: points,
+        mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: bounds,
             padding: const EdgeInsets.all(45),
           ),
         );
+
+        showMessage(
+          'Route found. This is a general car route, not a verified truck-legal route.',
+        );
       }
-
-      _message('Route calculated successfully.');
-    } catch (e) {
-      _message('Could not calculate route. Check internet.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    } catch (_) {
+      showMessage('Route service unavailable.');
     }
+
+    if (mounted) setState(() => loading = false);
   }
 
-  void _onMapTap(TapPosition tapPosition, LatLng point) {
-    _setPoint(point, _selectStartOnMap);
-
-    _message(
-      _selectStartOnMap
-          ? 'Starting location selected.'
-          : 'Destination selected.',
+  void addCameraReport(String type) {
+    final report = CameraReport(
+      type: type,
+      lat: currentLocation.latitude,
+      lon: currentLocation.longitude,
+      status: 'Unverified',
+      time: DateTime.now(),
     );
-  }
-
-  // GPS speed monitoring
-  Future<void> _toggleSpeedTracking() async {
-    if (_speedTracking) {
-      await _positionSubscription?.cancel();
-      _positionSubscription = null;
-
-      setState(() {
-        _speedTracking = false;
-        _speedKmh = 0;
-        _speedWarningShown = false;
-      });
-
-      _message('Speed monitoring stopped.');
-      return;
-    }
-
-    if (!await _checkLocationPermission()) return;
-
-    try {
-      _positionSubscription =
-          Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 5,
-        ),
-      ).listen((position) {
-        final speed = position.speed * 3.6;
-        final limit =
-            double.tryParse(_speedLimitController.text) ?? 120;
-
-        if (!mounted) return;
-
-        setState(() {
-          _speedKmh = speed < 0 ? 0 : speed;
-          _currentLocation = LatLng(
-            position.latitude,
-            position.longitude,
-          );
-        });
-
-        if (_speedAlerts && _speedKmh > limit) {
-          if (!_speedWarningShown) {
-            _speedWarningShown = true;
-            SystemSound.play(SystemSoundType.alert);
-            _message('Warning! Your speed is above your set limit.');
-          }
-        } else {
-          _speedWarningShown = false;
-        }
-      });
-
-      setState(() => _speedTracking = true);
-      _message('GPS speed monitoring started.');
-    } catch (e) {
-      _message('Could not start speed monitoring.');
-    }
-  }
-
-  // Favourite places
-  Future<void> _loadFavorites() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('truckroute_favorites');
-
-    if (saved == null) return;
-
-    try {
-      final list = jsonDecode(saved) as List;
-      if (!mounted) return;
-
-      setState(() {
-        _favorites = list
-            .map((item) => Map<String, dynamic>.from(item))
-            .toList();
-      });
-    } catch (e) {
-      _message('Could not load saved places.');
-    }
-  }
-
-  Future<void> _saveFavorites() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'truckroute_favorites',
-      jsonEncode(_favorites),
-    );
-  }
-
-  Future<void> _saveFavorite() async {
-    final point = _destination ?? _start;
-
-    if (point == null) {
-      _message('Select a place on the map first.');
-      return;
-    }
-
-    final controller = TextEditingController();
-
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Save favourite place'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Place name',
-            hintText: 'Example: Home or Work',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(
-              context,
-              controller.text.trim(),
-            ),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    controller.dispose();
-
-    if (name == null || name.isEmpty) return;
 
     setState(() {
-      _favorites.add({
-        'name': name,
-        'lat': point.latitude,
-        'lon': point.longitude,
-      });
+      reports.add(report);
     });
 
-    await _saveFavorites();
-    _message('Favourite place saved.');
-  }
+    saveReports();
 
-  Future<void> _deleteFavorite(int index) async {
-    setState(() => _favorites.removeAt(index));
-    await _saveFavorites();
-  }
-
-  void _selectFavorite(Map<String, dynamic> item) {
-    final point = LatLng(
-      (item['lat'] as num).toDouble(),
-      (item['lon'] as num).toDouble(),
-    );
-
-    _setPoint(point, false);
-    _message('Favourite selected as destination.');
-  }
-
-  // Share live/current location
-  Future<void> _shareLocation() async {
-    LatLng? point = _currentLocation ?? _start;
-
-    if (point == null) {
-      await _useCurrentLocation();
-      point = _currentLocation ?? _start;
-    }
-
-    if (point == null) {
-      _message('Location is not available.');
-      return;
-    }
-
-    final link =
-        'https://www.google.com/maps/search/?api=1&query='
-        '${point.latitude},${point.longitude}';
-
-    await Share.share(
-      'My location:\n$link',
-      subject: 'My location - TruckRoute UAE',
+    showMessage(
+      '$type report saved on this phone as unverified.',
     );
   }
 
-  // Open Google Maps for voice navigation
-  Future<void> _openNavigation() async {
-    if (_destination == null) {
-      _message('Select a destination first.');
-      return;
-    }
+  void showReportMenu() {
+    showModalBottomSheet(
+      context: context,
+      builder: (context) {
+        final types = [
+          'Fixed Camera',
+          'Radar',
+          'Mobile Camera',
+          'Hidden Camera',
+          'Accident',
+          'Road Hazard',
+          'Road Closure',
+        ];
 
-    final destination =
-        '${_destination!.latitude},${_destination!.longitude}';
-
-    final origin = _start == null
-        ? ''
-        : '&origin=${_start!.latitude},${_start!.longitude}';
-
-    final uri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1'
-      '$origin&destination=$destination&travelmode=driving',
-    );
-
-    if (!await launchUrl(
-      uri,
-      mode: LaunchMode.externalApplication,
-    )) {
-      _message('Could not open Google Maps.');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final markers = <Marker>[
-      if (_start != null)
-        Marker(
-          point: _start!,
-          width: 48,
-          height: 48,
-          child: const Icon(
-            Icons.trip_origin,
-            color: Colors.green,
-            size: 38,
-          ),
-        ),
-      if (_destination != null)
-        Marker(
-          point: _destination!,
-          width: 48,
-          height: 48,
-          child: const Icon(
-            Icons.location_pin,
-            color: Colors.red,
-            size: 44,
-          ),
-        ),
-      if (_currentLocation != null)
-        Marker(
-          point: _currentLocation!,
-          width: 35,
-          height: 35,
-          child: const Icon(
-            Icons.my_location,
-            color: Colors.blue,
-            size: 28,
-          ),
-        ),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('TruckRoute UAE'),
-        backgroundColor: Colors.teal,
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            tooltip: 'Share location',
-            onPressed: _shareLocation,
-            icon: const Icon(Icons.share_location),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            flex: 5,
-            child: FlutterMap(
-              mapController: _mapController,
-              options: MapOptions(
-                initialCenter: _uaeCenter,
-                initialZoom: 7.5,
-                onTap: _onMapTap,
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate:
-                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.truckroute.uae',
-                ),
-                if (_routePoints.isNotEmpty)
-                  PolylineLayer(
-                    polylines: [
-                      Polyline(
-                        points: _routePoints,
-                        color: Colors.blue,
-                        strokeWidth: 5,
-                      ),
-                    ],
-                  ),
-                MarkerLayer(markers: markers),
-                const RichAttributionWidget(
-                  attributions: [
-                    TextSourceAttribution(
-                      '© OpenStreetMap contributors',
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            flex: 6,
-            child: ListView(
-              padding: const EdgeInsets.all(14),
-              children: [
-                const Text(
-                  'Choose your journey',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                DropdownButtonFormField<String>(
-                  value: _vehicle,
-                  decoration: const InputDecoration(
-                    labelText: 'Vehicle type',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    'Car',
-                    'SUV / 4x4',
-                    'Pickup',
-                    'Light truck',
-                    'Heavy truck',
-                    '10/12-wheel truck',
-                    'Trailer',
-                    'Heavy bus',
-                    'School bus',
-                    'Passenger coach',
-                  ].map((v) {
-                    return DropdownMenuItem(
-                      value: v,
-                      child: Text(v),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    setState(() => _vehicle = v ?? 'Car');
-                  },
-                ),
-
-                const SizedBox(height: 8),
-
-                TextField(
-                  controller: _weightController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Vehicle weight (tonnes)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                TextField(
-                  controller: _heightController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Vehicle height (metres)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                TextField(
-                  controller: _fromController,
-                  decoration: InputDecoration(
-                    labelText: 'Starting location',
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(
-                      Icons.trip_origin,
-                      color: Colors.green,
-                    ),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.search),
-                      onPressed: _busy
-                          ? null
-                          : () => _searchPlace(
-                                _fromController.text,
-                                true,
-                              ),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-
-                TextField(
-                  controller: _toController,
-                  decoration: InputDecoration(
-                    labelText: 'Destination',
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(
-                      Icons.location_pin,
-                      color: Colors.red,
-                    ),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.search),
-                      onPressed: _busy
-                          ? null
-                          : () => _searchPlace(
-                                _toController.text,
-                                false,
-                              ),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 10),
-
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _useCurrentLocation,
-                      icon: const Icon(Icons.my_location),
-                      label: const Text('Use my GPS'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        setState(() => _selectStartOnMap = true);
-                        _message('Tap map to select starting point.');
-                      },
-                      icon: const Icon(Icons.trip_origin),
-                      label: const Text('Pick start'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        setState(() => _selectStartOnMap = false);
-                        _message('Tap map to select destination.');
-                      },
-                      icon: const Icon(Icons.location_pin),
-                      label: const Text('Pick destination'),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 12),
-
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: _busy ? null : _getRoute,
-                    icon: const Icon(Icons.route),
-                    label: const Text('Calculate Route'),
-                  ),
-                ),
-
-                if (_routeDistanceKm != null &&
-                    _routeDurationMin != null)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Route Information',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Distance: ${_routeDistanceKm!.toStringAsFixed(1)} km',
-                          ),
-                          Text(
-                            'Estimated time: '
-                            '${(_routeDurationMin! / 60).floor()} hours '
-                            '${(_routeDurationMin! % 60).round()} minutes',
-                          ),
-                          Text('Vehicle: $_vehicle'),
-                          const SizedBox(height: 8),
-                          FilledButton.icon(
-                            onPressed: _openNavigation,
-                            icon: const Icon(Icons.navigation),
-                            label: const Text('Navigate with Google Maps'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                const Divider(height: 25),
-
-                const Text(
-                  'GPS Speed Monitor',
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Report at my current location',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Text(
-                          '${_speedKmh.toStringAsFixed(1)} km/h',
-                          style: const TextStyle(
-                            fontSize: 32,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        TextField(
-                          controller: _speedLimitController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Your speed alert limit (km/h)',
-                          ),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Speed alerts'),
-                          value: _speedAlerts,
-                          onChanged: (v) {
-                            setState(() {
-                              _speedAlerts = v;
-                              _speedWarningShown = false;
-                            });
-                          },
-                        ),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: _toggleSpeedTracking,
-                            icon: Icon(
-                              _speedTracking
-                                  ? Icons.stop
-                                  : Icons.speed,
-                            ),
-                            label: Text(
-                              _speedTracking
-                                  ? 'Stop speed monitoring'
-                                  : 'Start speed monitoring',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+              ),
+              ...types.map((type) {
+                return ListTile(
+                  leading: const Icon(
+                    Icons.report_problem,
+                    color: Colors.orange,
                   ),
-                ),
+                  title: Text(type),
+                  onTap: () {
+                    Navigator.pop(context);
+                    addCameraReport(type);
+                  },
+                );
+              }),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
-                const Divider(height: 25),
+  Future<void> shareLocation() async {
+    await Share.share(
+      'My location: '
+      'https://www.google.com/maps/search/?api=1&query='
+      '${currentLocation.latitude},${currentLocation.longitude}',
+    );
+  }
 
-                Row(
+  List<Marker> get reportMarkers {
+    return reports.map((report) {
+      return Marker(
+        point: LatLng(report.lat, report.lon),
+        width: 45,
+        height: 55,
+        child: GestureDetector(
+          onTap: () {
+            showMessage(
+              '${report.type} - ${report.status}. '
+              'Saved on this phone only.',
+            );
+          },
+          child: const Icon(
+            Icons.camera_alt,
+            color: Colors.red,
+            size: 34,
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  void openVehicleSettings() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Expanded(
-                      child: Text(
-                        'Favourite Places',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
+                    const Text(
+                      'Vehicle Settings',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                    FilledButton.tonalIcon(
-                      onPressed: _saveFavorite,
-                      icon: const Icon(Icons.bookmark_add),
-                      label: const Text('Save place'),
+                    const SizedBox(height: 15),
+                    DropdownButtonFormField<String>(
+                      value: vehicle,
+                      decoration: const InputDecoration(
+                        labelText: 'Vehicle Type',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: vehicles.map((v) {
+                        return DropdownMenuItem(
+                          value: v,
+                          child: Text(v),
+                        );
+                      }).toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setSheetState(() => vehicle = value);
+                          setState(() => vehicle = value);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: weightController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Vehicle weight (tonnes)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: heightController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Vehicle height (metres)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                    const Text(
+                      'These details are saved as vehicle information. '
+                      'Official restriction matching is not active yet.',
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Save'),
                     ),
                   ],
                 ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
-                if (_favorites.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: Text('No favourite places saved yet.'),
+  void openSpeedSettings() {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Speed Alert'),
+          content: TextField(
+            controller: speedController,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Manual speed limit (km/h)',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final value = double.tryParse(speedController.text);
+
+                if (value != null && value > 0) {
+                  setState(() {
+                    speedLimit = value;
+                    speedAlertEnabled = true;
+                  });
+                }
+
+                Navigator.pop(context);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'TruckRoute UAE V4',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            onPressed: openVehicleSettings,
+            icon: const Icon(Icons.local_shipping),
+            tooltip: 'Vehicle',
+          ),
+          IconButton(
+            onPressed: openSpeedSettings,
+            icon: const Icon(Icons.speed),
+            tooltip: 'Speed limit',
+          ),
+          IconButton(
+            onPressed: shareLocation,
+            icon: const Icon(Icons.share_location),
+            tooltip: 'Share location',
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            color: Colors.orange.shade900,
+            child: Text(
+              'Vehicle: $vehicle  |  Speed: ${currentSpeed.toStringAsFixed(0)} km/h',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: searchController,
+                    decoration: const InputDecoration(
+                      hintText: 'Search UAE location',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => searchPlace(),
                   ),
-
-                ..._favorites.asMap().entries.map((entry) {
-                  final index = entry.key;
-                  final item = entry.value;
-
-                  return Card(
-                    child: ListTile(
-                      leading: const Icon(
-                        Icons.favorite,
-                        color: Colors.red,
+                ),
+                const SizedBox(width: 6),
+                IconButton.filled(
+                  onPressed: loading ? null : searchPlace,
+                  icon: const Icon(Icons.search),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: FlutterMap(
+              mapController: mapController,
+              options: MapOptions(
+                initialCenter: uaeCenter,
+                initialZoom: 7,
+                onTap: (tapPosition, point) {
+                  setState(() {
+                    destination = point;
+                  });
+                  showMessage('Destination selected.');
+                },
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate:
+                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.truckroute.uae',
+                ),
+                if (routePoints.isNotEmpty)
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: routePoints,
+                        strokeWidth: 5,
+                        color: Colors.blue,
                       ),
-                      title: Text(item['name'].toString()),
-                      subtitle: Text(
-                        '${item['lat']}, ${item['lon']}',
-                      ),
-                      onTap: () => _selectFavorite(item),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () => _deleteFavorite(index),
+                    ],
+                  ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: currentLocation,
+                      width: 45,
+                      height: 45,
+                      child: const Icon(
+                        Icons.my_location,
+                        color: Colors.blue,
+                        size: 34,
                       ),
                     ),
-                  );
-                }),
-
-                const SizedBox(height: 10),
-
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: _shareLocation,
-                    icon: const Icon(Icons.share_location),
-                    label: const Text('Share my current location'),
-                  ),
+                    if (destination != null)
+                      Marker(
+                        point: destination!,
+                        width: 45,
+                        height: 45,
+                        child: const Icon(
+                          Icons.location_on,
+                          color: Colors.green,
+                          size: 40,
+                        ),
+                      ),
+                    ...reportMarkers,
+                  ],
                 ),
-
-                const SizedBox(height: 12),
-
-                const Text(
-                  'Important: OSRM gives a general driving route. '
-                  'It does not verify UAE truck restrictions, bridge '
-                  'heights, vehicle weights or legal access. '
-                  'Speed alerts use your manually entered limit; '
-                  'they do not automatically detect official road '
-                  'speed limits. GPS speed may not be exact. '
-                  'Always follow official road signs and authorities.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.black54,
-                  ),
+                RichAttributionWidget(
+                  attributions: [
+                    TextSourceAttribution('OpenStreetMap contributors'),
+                  ],
                 ),
-
-                if (_busy) const LinearProgressIndicator(),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: startGps,
+                        icon: const Icon(Icons.gps_fixed),
+                        label: const Text('My Location'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: loading ? null : calculateRoute,
+                        icon: const Icon(Icons.alt_route),
+                        label: const Text('Find Route'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: showReportMenu,
+                        icon: const Icon(Icons.add_alert),
+                        label: const Text('Report Camera / Hazard'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          showMessage(
+                            'Official UAE road restriction data is not connected yet. '
+                            'No road is being marked as legally allowed or prohibited.',
+                          );
+                        },
+                        icon: const Icon(Icons.no_crash),
+                        label: const Text('Road Restrictions'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (loading)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: LinearProgressIndicator(),
+                  ),
+                Text(
+                  'Camera reports: ${reports.length} on this phone. '
+                  'All reports are unverified and are not shared live.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11),
+                ),
               ],
             ),
           ),
