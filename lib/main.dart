@@ -59,7 +59,12 @@ class _NavigationScreenState extends State<NavigationScreen>
   LatLng? previousLocation;
 
   List<LatLng> routePoints = [];
+  List<Map<String, dynamic>> routeSteps = [];
   List<Map<String, dynamic>> searchResults = [];
+  int nextStepIndex = 0;
+  double currentSpeedKmh = 0;
+  double currentHeading = 0;
+  String nextManeuverText = 'Select a destination to begin';
 
   StreamSubscription<Position>? locationSubscription;
   Timer? animationTimer;
@@ -157,7 +162,12 @@ class _NavigationScreenState extends State<NavigationScreen>
       setState(() {
         previousLocation = currentLocation;
         currentLocation = next;
+        currentSpeedKmh = (position.speed.isFinite ? position.speed : 0) * 3.6;
+        currentHeading = position.heading.isFinite ? position.heading : currentHeading;
       });
+      if (navigating) {
+        updateNavigationGuidance(position);
+      }
       if (navigating && followLocation) {
         mapController.move(next, mapController.camera.zoom);
       }
@@ -285,6 +295,23 @@ class _NavigationScreenState extends State<NavigationScreen>
       final route = routes.first;
       final coordinates =
           route['geometry']['coordinates'] as List;
+      final legs = route['legs'] as List? ?? [];
+      final parsedSteps = <Map<String, dynamic>>[];
+      if (legs.isNotEmpty) {
+        for (final step in (legs.first['steps'] as List? ?? [])) {
+          final maneuver = step['maneuver'] as Map<String, dynamic>? ?? {};
+          final location = maneuver['location'] as List? ?? [];
+          if (location.length < 2) continue;
+          parsedSteps.add({
+            'point': LatLng(
+              (location[1] as num).toDouble(),
+              (location[0] as num).toDouble(),
+            ),
+            'text': buildManeuverText(maneuver, step['name']?.toString() ?? ''),
+            'distance': (step['distance'] as num?)?.toDouble() ?? 0,
+          });
+        }
+      }
 
       final points = coordinates.map<LatLng>((coordinate) {
         return LatLng(
@@ -300,6 +327,11 @@ class _NavigationScreenState extends State<NavigationScreen>
 
       setState(() {
         routePoints = points;
+        routeSteps = parsedSteps;
+        nextStepIndex = 0;
+        nextManeuverText = parsedSteps.isEmpty
+            ? 'Follow the highlighted route'
+            : parsedSteps.first['text'] as String;
         distanceText =
             '${(meters / 1000).toStringAsFixed(1)} km';
         durationText = '${(seconds / 60).round()} min';
@@ -316,6 +348,49 @@ class _NavigationScreenState extends State<NavigationScreen>
           status = 'Route unavailable. Try again.';
         });
       }
+    }
+  }
+
+  String buildManeuverText(Map<String, dynamic> maneuver, String road) {
+    final type = maneuver['type']?.toString() ?? 'continue';
+    final modifier = maneuver['modifier']?.toString() ?? '';
+    final roadName = road.trim().isEmpty ? '' : ' onto $road';
+    final action = switch (type) {
+      'turn' => 'Turn $modifier$roadName',
+      'new name' => 'Continue$roadName',
+      'depart' => 'Head $modifier$roadName',
+      'arrive' => 'You have arrived at your destination',
+      'roundabout' || 'rotary' => 'Enter the roundabout$roadName',
+      'merge' => 'Merge $modifier$roadName',
+      'fork' => 'Keep $modifier$roadName',
+      'on ramp' => 'Take the ramp$roadName',
+      'off ramp' => 'Take the exit$roadName',
+      'end of road' => 'At the end of the road, turn $modifier$roadName',
+      _ => 'Continue$roadName',
+    };
+    return action.replaceAll(RegExp(r'\\s+'), ' ').trim();
+  }
+
+  void updateNavigationGuidance(Position position) {
+    if (!navigating || routeSteps.isEmpty || nextStepIndex >= routeSteps.length) return;
+    final step = routeSteps[nextStepIndex];
+    final point = step['point'] as LatLng;
+    final meters = Geolocator.distanceBetween(
+      position.latitude,
+      position.longitude,
+      point.latitude,
+      point.longitude,
+    );
+    if (meters <= 180 && nextStepIndex < routeSteps.length - 1) {
+      nextStepIndex++;
+      final next = routeSteps[nextStepIndex];
+      final text = next['text'] as String;
+      if (mounted) {
+        setState(() => nextManeuverText = text);
+      }
+      tts.speak(text);
+    } else if (meters <= 180 && nextStepIndex == routeSteps.length - 1) {
+      if (mounted) setState(() => nextManeuverText = 'You are arriving at your destination');
     }
   }
 
@@ -344,10 +419,16 @@ class _NavigationScreenState extends State<NavigationScreen>
       followLocation = true;
       instruction = 'Navigation started';
       status = 'Navigation active';
+      nextStepIndex = 0;
+      if (routeSteps.isNotEmpty) {
+        nextManeuverText = routeSteps.first['text'] as String;
+      }
     });
 
     await tts.speak(
-      'Navigation started. Follow the blue route.',
+      routeSteps.isEmpty
+          ? 'Navigation started. Follow the highlighted route.'
+          : 'Navigation started. ' + nextManeuverText,
     );
   }
 
@@ -356,6 +437,7 @@ class _NavigationScreenState extends State<NavigationScreen>
       navigating = false;
       instruction = 'Navigation stopped';
       status = 'Navigation stopped';
+      nextManeuverText = 'Navigation ended';
     });
 
     await tts.stop();
@@ -441,18 +523,21 @@ class _NavigationScreenState extends State<NavigationScreen>
                   point: currentLocation,
                   width: 54,
                   height: 54,
-                  child: Container(
-                    decoration: BoxDecoration(color: blue.withOpacity(0.16), shape: BoxShape.circle),
-                    child: Center(child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: blue,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 4),
-                        boxShadow: const [BoxShadow(color: Color(0x44334455), blurRadius: 8, spreadRadius: 2)],
-                      ),
-                    )),
+                  child: Transform.rotate(
+                    angle: currentHeading * math.pi / 180,
+                    child: Container(
+                      decoration: BoxDecoration(color: blue.withOpacity(0.16), shape: BoxShape.circle),
+                      child: Center(child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: blue,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 4),
+                          boxShadow: const [BoxShadow(color: Color(0x44334455), blurRadius: 8, spreadRadius: 2)],
+                        ),
+                      )),
+                    ),
                   ),
                 ),
                 if (destination != null)
@@ -576,7 +661,23 @@ class _NavigationScreenState extends State<NavigationScreen>
                 ]),
               ]),
               const SizedBox(height: 12),
-              Text(instruction, style: const TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w800)),
+              if (navigating) ...[
+                Text(nextManeuverText, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 7),
+                Row(children: [
+                  const Icon(Icons.speed_rounded, color: blue, size: 18),
+                  const SizedBox(width: 5),
+                  Text(currentSpeedKmh.toStringAsFixed(0) + ' km/h',
+                    style: const TextStyle(color: navy, fontSize: 14, fontWeight: FontWeight.w800)),
+                  const SizedBox(width: 14),
+                  const Icon(Icons.navigation_rounded, color: muted, size: 16),
+                  const SizedBox(width: 4),
+                  Text(currentHeading.toStringAsFixed(0) + '°',
+                    style: const TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w700)),
+                ]),
+              ] else
+                Text(instruction, style: const TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w800)),
               if (distanceText.isNotEmpty)
                 Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
                   const Icon(Icons.route_rounded, size: 16, color: muted), const SizedBox(width: 5),
