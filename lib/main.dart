@@ -149,7 +149,7 @@ class _NavigationScreenState extends State<NavigationScreen>
         Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 1,
+        distanceFilter: 0,
       ),
     ).listen((position) {
       targetLocation = LatLng(
@@ -161,7 +161,7 @@ class _NavigationScreenState extends State<NavigationScreen>
     });
 
     animationTimer = Timer.periodic(
-      const Duration(milliseconds: 50),
+      const Duration(milliseconds: 100),
       (_) {
         if (targetLocation == null || !mounted) return;
 
@@ -178,8 +178,8 @@ class _NavigationScreenState extends State<NavigationScreen>
 
         setState(() {
           currentLocation = LatLng(
-            currentLocation.latitude + latDifference * 0.22,
-            currentLocation.longitude + lonDifference * 0.22,
+            currentLocation.latitude + latDifference * 0.45,
+            currentLocation.longitude + lonDifference * 0.45,
           );
         });
 
