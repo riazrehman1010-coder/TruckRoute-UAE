@@ -407,7 +407,7 @@ class _NavigationScreenState extends State<NavigationScreen>
         heroTag: null,
         backgroundColor: Colors.white,
         onPressed: action,
-        child: Icon(icon, color: Colors.white),
+        child: Icon(icon, color: const Color(0xFF1A73E8)),
       ),
     );
   }
@@ -449,10 +449,9 @@ class _NavigationScreenState extends State<NavigationScreen>
             children: [
               TileLayer(
                 urlTemplate:
-                    'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.truckroute.uae',
                 maxNativeZoom: 19,
-                subdomains: const ['a', 'b', 'c', 'd'],
                 keepBuffer: 5,
                 panBuffer: 2,
               ),
@@ -575,6 +574,8 @@ class _NavigationScreenState extends State<NavigationScreen>
                             onSubmitted: searchPlaces,
                             decoration: InputDecoration(
                               hintText: 'Search UAE places...',
+                              hintStyle: const TextStyle(color: Color(0xFF5F6368)),
+                              prefixIconColor: const Color(0xFF5F6368),
                               prefixIcon: const Icon(Icons.search),
                               suffixIcon: IconButton(
                                 onPressed: () => searchPlaces(
@@ -583,7 +584,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                                 icon: const Icon(Icons.arrow_forward),
                               ),
                               filled: true,
-                              fillColor: const Color(0xFF263541),
+                              fillColor: const Color(0xFFF1F3F4),
                               border: OutlineInputBorder(
                                 borderRadius:
                                     BorderRadius.circular(14),
@@ -710,7 +711,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                           Expanded(
                             child: Text(
                               status,
-                              style: const TextStyle(fontSize: 13),
+                              style: const TextStyle(fontSize: 13, color: Colors.white),
                             ),
                           ),
                         ],
@@ -721,6 +722,7 @@ class _NavigationScreenState extends State<NavigationScreen>
                       Text(
                         instruction,
                         style: const TextStyle(
+                          color: Colors.white,
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
